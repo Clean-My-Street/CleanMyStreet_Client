@@ -26,6 +26,7 @@ import {
   type Site,
   type SiteStatus,
 } from "../services/reportService";
+import { subscribeNewsArticles, type NewsArticle } from "../services/newsService";
 import { distanceKm, formatDistance } from "../utils/distance";
 import { formatRelativeTime } from "../utils/formatRelativeTime";
 
@@ -48,6 +49,15 @@ export default function Sites(): JSX.Element {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
+  const [articles, setArticles] = useState<NewsArticle[]>([]);
+
+  useEffect(() => subscribeNewsArticles(
+    (nextArticles) => {
+      console.info("[sites screen] Displaying fetched news", nextArticles);
+      setArticles(nextArticles);
+    },
+    (loadError) => console.error("[sites screen] Could not load news", loadError),
+  ), []);
 
   useEffect(() => {
     setIsLoading(true);
@@ -216,6 +226,34 @@ export default function Sites(): JSX.Element {
             <Text style={styles.mapSubtitle}>
               Nearby dumping sites will appear here
             </Text>
+          </View>
+
+          <View style={styles.latestNewsSection}>
+            <View style={styles.latestNewsHeadingRow}>
+              <Text style={styles.latestNewsHeading}>Latest news</Text>
+              <Pressable onPress={() => router.push("/news")}>
+                <Text style={styles.latestNewsLink}>View all</Text>
+              </Pressable>
+            </View>
+            {articles.length === 0 ? (
+              <Text style={styles.latestNewsEmpty}>No published news articles yet.</Text>
+            ) : articles.slice(0, 3).map((article) => (
+              <Pressable
+                key={article.id}
+                style={styles.latestNewsCard}
+                onPress={() => router.push("/news")}
+                accessibilityRole="button"
+                accessibilityLabel={`Read ${article.title} in News`}
+              >
+                {article.imageUrl ? (
+                  <Image source={{ uri: article.imageUrl }} style={styles.latestNewsImage} />
+                ) : null}
+                <View style={styles.latestNewsText}>
+                  <Text style={styles.latestNewsTitle} numberOfLines={2}>{article.title}</Text>
+                  <Text style={styles.latestNewsSummary} numberOfLines={2}>{article.story}</Text>
+                </View>
+              </Pressable>
+            ))}
           </View>
 
           {/* NEARBY SITES PANEL */}
@@ -495,6 +533,62 @@ const styles = StyleSheet.create({
   scrollContent: {
     paddingHorizontal: 16,
     paddingBottom: 30,
+  },
+
+  latestNewsSection: {
+    marginTop: 16,
+    marginBottom: 18,
+    padding: 14,
+    borderRadius: 14,
+    backgroundColor: "#F3F8F4",
+  },
+  latestNewsHeadingRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 8,
+  },
+  latestNewsHeading: {
+    color: "#17201A",
+    fontSize: 16,
+    fontWeight: "700",
+  },
+  latestNewsLink: {
+    color: "#1F7A3F",
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  latestNewsEmpty: {
+    color: "#68706A",
+    fontSize: 12,
+    paddingVertical: 8,
+  },
+  latestNewsCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingVertical: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: "#D8E4DA",
+  },
+  latestNewsImage: {
+    width: 54,
+    height: 54,
+    borderRadius: 8,
+  },
+  latestNewsText: {
+    flex: 1,
+    gap: 4,
+  },
+  latestNewsTitle: {
+    color: "#17201A",
+    fontSize: 13,
+    fontWeight: "700",
+  },
+  latestNewsSummary: {
+    color: "#68706A",
+    fontSize: 11,
+    lineHeight: 15,
   },
 
   /* HEADER */
