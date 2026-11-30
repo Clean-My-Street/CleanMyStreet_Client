@@ -74,6 +74,7 @@ export default function RootLayout() {
         <Stack.Screen name="location" />
         <Stack.Screen name="myactivity" />
         <Stack.Screen name="news" />
+        <Stack.Screen name="news_and_sites" />
         <Stack.Screen name="notifications" />
         <Stack.Screen name="paymentmethods" />
         <Stack.Screen name="paymentresult" />

@@ -50,14 +50,25 @@ export default function Sites(): JSX.Element {
   const [error, setError] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
   const [articles, setArticles] = useState<NewsArticle[]>([]);
+  const [areArticlesLoading, setAreArticlesLoading] = useState(true);
+  const [articlesError, setArticlesError] = useState<string | null>(null);
+  const [articlesRetryCount, setArticlesRetryCount] = useState(0);
 
-  useEffect(() => subscribeNewsArticles(
-    (nextArticles) => {
-      console.info("[sites screen] Displaying fetched news", nextArticles);
-      setArticles(nextArticles);
-    },
-    (loadError) => console.error("[sites screen] Could not load news", loadError),
-  ), []);
+  useEffect(() => {
+    setAreArticlesLoading(true);
+    setArticlesError(null);
+    return subscribeNewsArticles(
+      (nextArticles) => {
+        setArticles(nextArticles);
+        setArticlesError(null);
+        setAreArticlesLoading(false);
+      },
+      (loadError) => {
+        setArticlesError(loadError.message);
+        setAreArticlesLoading(false);
+      },
+    );
+  }, [articlesRetryCount]);
 
   useEffect(() => {
     setIsLoading(true);
@@ -235,7 +246,21 @@ export default function Sites(): JSX.Element {
                 <Text style={styles.latestNewsLink}>View all</Text>
               </Pressable>
             </View>
-            {articles.length === 0 ? (
+            {areArticlesLoading ? (
+              <ActivityIndicator color="#36B86B" />
+            ) : articlesError ? (
+              <View>
+                <Text style={styles.latestNewsEmpty}>
+                  News articles could not be loaded: {articlesError}
+                </Text>
+                <Pressable
+                  onPress={() => setArticlesRetryCount((count) => count + 1)}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.latestNewsLink}>Try again</Text>
+                </Pressable>
+              </View>
+            ) : articles.length === 0 ? (
               <Text style={styles.latestNewsEmpty}>No published news articles yet.</Text>
             ) : articles.slice(0, 3).map((article) => (
               <Pressable

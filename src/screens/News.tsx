@@ -114,8 +114,8 @@ export default function News(): JSX.Element {
   useEffect(() => {
     const unsubscribeArticles = subscribeNewsArticles(
       (nextArticles) => {
-        console.info("[news screen] Displaying fetched articles", nextArticles);
         setArticles(nextArticles);
+        setArticlesError(null);
         setIsArticlesLoading(false);
       },
       (error) => {
@@ -126,6 +126,7 @@ export default function News(): JSX.Element {
     const unsubscribeSites = subscribeRecentReportedSites(
       (nextSites) => {
         setSites(nextSites);
+        setSitesError(null);
         setAreSitesLoading(false);
       },
       (error) => {
@@ -683,9 +684,14 @@ export default function News(): JSX.Element {
             (articlesError || sitesError) ? (
             <View style={styles.emptyContainer}>
               <Text style={styles.emptyText}>
-                {[articlesError, sitesError]
-                  .filter(Boolean)
-                  .join(" ")}
+                {
+                  [
+                    articlesError ? `News feed: ${articlesError}` : null,
+                    sitesError ? `Reported sites: ${sitesError}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" ")
+                }
               </Text>
               <Pressable
                 onPress={retryFeeds}

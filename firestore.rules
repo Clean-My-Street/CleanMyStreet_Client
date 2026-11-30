@@ -2,6 +2,20 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated()
+        && exists(
+          /databases/$(database)/documents/users/$(request.auth.uid)
+        )
+        && get(
+          /databases/$(database)/documents/users/$(request.auth.uid)
+        ).data.Type == "admin";
+    }
+
     // Fields a user may store on their own profile. Anything else (roles,
     // points, verification flags) can only be set by the server.
     function isValidProfile(data) {
@@ -133,8 +147,12 @@ service cloud.firestore {
     }
 
     match /newsArticles/{articleId} {
-      allow read: if request.auth != null;
-      allow write: if false;
+      allow get, list: if isAuthenticated()
+        && (
+          isAdmin()
+          || resource.data.status == "Published"
+        );
+      allow create, update, delete: if isAdmin();
     }
 
     match /communityPosts/{postId} {
