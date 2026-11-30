@@ -14,6 +14,8 @@ service cloud.firestore {
           'bio',
           'profilePictureUrl',
           'preferences',
+          'termsAcceptedAt',
+          'termsVersion',
           'createdAt',
           'updatedAt'
         ])
@@ -27,6 +29,8 @@ service cloud.firestore {
           || data.profilePictureUrl == null
           || (data.profilePictureUrl is string && data.profilePictureUrl.size() <= 2048))
         && (!('preferences' in data) || isValidPreferences(data.preferences))
+        && (!('termsAcceptedAt' in data) || data.termsAcceptedAt is timestamp)
+        && (!('termsVersion' in data) || (data.termsVersion is string && data.termsVersion.size() <= 20))
         && (!('createdAt' in data) || data.createdAt is timestamp)
         && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
@@ -75,6 +79,12 @@ service cloud.firestore {
       }
 
       match /likedPosts/{postId} {
+        allow read: if request.auth != null && request.auth.uid == userId;
+        allow write: if false;
+      }
+
+      // People this user has blocked. Written only by the API.
+      match /blockedUsers/{blockedUserId} {
         allow read: if request.auth != null && request.auth.uid == userId;
         allow write: if false;
       }
@@ -170,7 +180,7 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // rateLimits and anything not listed above are server-only: with no
+    // contentReports (moderation reports), rateLimits and anything not listed above are server-only: with no
     // matching rule, client access is denied.
   }
 }

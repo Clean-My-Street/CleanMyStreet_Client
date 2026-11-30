@@ -52,10 +52,12 @@ export function subscribeCommunityPosts(
       onPosts(
         snapshot.docs.flatMap((post) => {
           const data = post.data();
+          // Hidden posts were taken down after reports from the community.
           if (
             typeof data.body !== "string" ||
             !CATEGORIES.includes(data.category) ||
-            typeof data.createdAt?.toDate !== "function"
+            typeof data.createdAt?.toDate !== "function" ||
+            data.hidden === true
           ) {
             return [];
           }
@@ -112,7 +114,8 @@ export function subscribePostComments(
           const data = comment.data();
           if (
             typeof data.body !== "string" ||
-            typeof data.createdAt?.toDate !== "function"
+            typeof data.createdAt?.toDate !== "function" ||
+            data.hidden === true
           ) {
             return [];
           }
@@ -131,6 +134,39 @@ export function subscribePostComments(
         }),
       );
     },
+    onError,
+  );
+}
+
+export type BlockedUser = {
+  userId: string;
+  name: string;
+};
+
+// The people this user has blocked, most recent first.
+export function subscribeBlockedUsers(
+  userId: string,
+  onBlockedUsers: (blockedUsers: BlockedUser[]) => void,
+  onError: (error: Error) => void,
+): Unsubscribe {
+  return onSnapshot(
+    query(
+      collection(db, "users", userId, "blockedUsers"),
+      orderBy("createdAt", "desc"),
+    ),
+    (snapshot) =>
+      onBlockedUsers(
+        snapshot.docs.map((blocked) => {
+          const name = blocked.get("name");
+          return {
+            userId: blocked.id,
+            name:
+              typeof name === "string" && name.trim()
+                ? name.trim()
+                : "Community member",
+          };
+        }),
+      ),
     onError,
   );
 }

@@ -1,5 +1,6 @@
 import { FontAwesomeIcon } from '@fortawesome/react-native-fontawesome';
-import { faEye, faEyeSlash } from '@fortawesome/free-solid-svg-icons';
+import { faCheck, faEye, faEyeSlash } from '@fortawesome/free-solid-svg-icons';
+import { useRouter } from 'expo-router';
 import { JSX, useState } from 'react';
 import {
   ActivityIndicator,
@@ -32,6 +33,8 @@ export function FirstPage(): JSX.Element {
   const [isConfirmPasswordVisible, setIsConfirmPasswordVisible] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showRegisterPrompt, setShowRegisterPrompt] = useState(false);
+  const [hasAcceptedTerms, setHasAcceptedTerms] = useState(false);
+  const router = useRouter();
 
   const { width } = useWindowDimensions();
 
@@ -95,6 +98,14 @@ export function FirstPage(): JSX.Element {
         Alert.alert(
           'Passwords do not match',
           'Please make sure both passwords are the same.'
+        );
+        return;
+      }
+
+      if (!hasAcceptedTerms) {
+        Alert.alert(
+          'Terms not accepted',
+          'Please agree to the Terms of Service and Privacy Policy to create an account.'
         );
         return;
       }
@@ -409,6 +420,46 @@ export function FirstPage(): JSX.Element {
             </View>
           )}
 
+          {isCreatingAccount && (
+            <View style={styles.termsRow}>
+              <TouchableOpacity
+                style={[styles.checkbox, hasAcceptedTerms && styles.checkboxChecked]}
+                onPress={() => setHasAcceptedTerms((accepted) => !accepted)}
+                disabled={isSubmitting}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: hasAcceptedTerms, disabled: isSubmitting }}
+                accessibilityLabel="I agree to the Terms of Service and Privacy Policy"
+              >
+                {hasAcceptedTerms && (
+                  <FontAwesomeIcon icon={faCheck} size={12} color="#FFFFFF" />
+                )}
+              </TouchableOpacity>
+              <Text style={styles.termsText}>
+                I agree to the{' '}
+                <Text
+                  style={styles.termsLink}
+                  onPress={() =>
+                    router.push({ pathname: '/legal', params: { doc: 'terms' } })
+                  }
+                  accessibilityRole="link"
+                >
+                  Terms of Service
+                </Text>{' '}
+                and{' '}
+                <Text
+                  style={styles.termsLink}
+                  onPress={() =>
+                    router.push({ pathname: '/legal', params: { doc: 'privacy' } })
+                  }
+                  accessibilityRole="link"
+                >
+                  Privacy Policy
+                </Text>
+                , including the no-tolerance rule for abusive content.
+              </Text>
+            </View>
+          )}
+
           <View style={styles.submitContainer}>
             <TouchableOpacity
               style={[
@@ -445,6 +496,25 @@ export function FirstPage(): JSX.Element {
 }
 
 const styles = StyleSheet.create({
+  termsRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    marginTop: 16,
+  },
+  checkbox: {
+    width: 22,
+    height: 22,
+    borderRadius: 5,
+    borderWidth: 1.5,
+    borderColor: '#124A2A',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 1,
+  },
+  checkboxChecked: { backgroundColor: '#124A2A' },
+  termsText: { flex: 1, color: '#17201A', fontSize: 13, lineHeight: 19 },
+  termsLink: { color: '#124A2A', fontWeight: '700', textDecorationLine: 'underline' },
   safeArea: {
     flex: 1,
     backgroundColor: '#FFFFFF',

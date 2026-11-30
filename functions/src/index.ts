@@ -9,6 +9,7 @@ import { getAppCheck } from "firebase-admin/app-check";
 import { getAuth, type DecodedIdToken } from "firebase-admin/auth";
 import { initializeApp } from "firebase-admin/app";
 import {
+  type DocumentReference,
   FieldValue,
   getFirestore,
   Timestamp,
@@ -811,18 +812,22 @@ async function settlePayment(
         updatedAt: now,
       });
     }
-    transaction.set(
-      db.collection("users").doc(userId).collection("contributions").doc(paymentId),
-      { ...contribution, campaignTitle },
-    );
-    transaction.create(
-      notificationReference(userId),
-      notificationData(
-        "Campaigns",
-        `Your R${amount} Ozow payment to ${campaignTitle} was received. Thank you!`,
-        now,
-      ),
-    );
+    // The payer may have deleted their account while the payment was pending.
+    // The payment still counts, but nothing is written back under their user ID.
+    if (payment.get("userDeleted") !== true) {
+      transaction.set(
+        db.collection("users").doc(userId).collection("contributions").doc(paymentId),
+        { ...contribution, campaignTitle },
+      );
+      transaction.create(
+        notificationReference(userId),
+        notificationData(
+          "Campaigns",
+          `Your R${amount} Ozow payment to ${campaignTitle} was received. Thank you!`,
+          now,
+        ),
+      );
+    }
     transaction.update(paymentReference, {
       ...common,
       status: "complete",
@@ -1074,6 +1079,324 @@ app.post(
       }
     }
     response.status(200).json({ id: paymentId, status });
+  }),
+);
+
+// ---------------------------------------------------------------------------
+// Moderation: reporting posts and comments, and blocking other users.
+//
+// Reports go to contentReports, which only the Admin SDK can read. Moderators
+// review open reports in the Firebase console. Content reported by
+// AUTO_HIDE_REPORT_COUNT different people is hidden straight away; a moderator
+// can show it again by setting `hidden` to false.
+
+const CONTENT_REPORT_REASONS = [
+  "Spam",
+  "Harassment or bullying",
+  "Hate speech",
+  "Sexual content",
+  "Violence or threats",
+  "False information",
+  "Something else",
+];
+const AUTO_HIDE_REPORT_COUNT = 3;
+
+app.post(
+  "/moderation/reports",
+  verifyAppCheck,
+  authenticate,
+  rateLimit("contentReports", 30, HOUR),
+  asyncHandler(async (request, response) => {
+    const user = getAuthenticatedUser(request);
+    const body: unknown = request.body;
+    if (!isRecord(body)) {
+      throw new HttpError(400, "A JSON request body is required.");
+    }
+
+    const contentType = requireString(body.contentType, "contentType", 10);
+    if (contentType !== "post" && contentType !== "comment") {
+      throw new HttpError(400, "contentType must be post or comment.");
+    }
+    const postId = requireDocumentId(body.postId, "postId");
+    const commentId =
+      contentType === "comment"
+        ? requireDocumentId(body.commentId, "commentId")
+        : undefined;
+    const reason = requireString(body.reason, "reason", 40);
+    if (!CONTENT_REPORT_REASONS.includes(reason)) {
+      throw new HttpError(400, "reason is invalid.");
+    }
+    const details = optionalString(body.details, "details", 500);
+
+    const postReference = db.collection("communityPosts").doc(postId);
+    const contentReference = commentId
+      ? postReference.collection("comments").doc(commentId)
+      : postReference;
+    const contentKey = commentId
+      ? `comment_${postId}_${commentId}`
+      : `post_${postId}`;
+    // One report per person per item, so one person cannot hide content alone.
+    const reportReference = db
+      .collection("contentReports")
+      .doc(`${contentKey}_${user.uid}`);
+
+    const result = await db.runTransaction(async (transaction) => {
+      const [content, existingReport] = await Promise.all([
+        transaction.get(contentReference),
+        transaction.get(reportReference),
+      ]);
+      if (!content.exists) {
+        throw new HttpError(404, "This content no longer exists.");
+      }
+      const contentAuthorId = content.get("authorId");
+      if (contentAuthorId === user.uid) {
+        throw new HttpError(400, "You can't report your own content.");
+      }
+      if (existingReport.exists) {
+        return { alreadyReported: true };
+      }
+
+      const createdAt = Timestamp.now();
+      const contentBody = content.get("body");
+      transaction.create(reportReference, {
+        contentType,
+        postId,
+        ...(commentId ? { commentId } : {}),
+        contentAuthorId:
+          typeof contentAuthorId === "string" ? contentAuthorId : null,
+        // A copy, so moderators can see what was reported even if it changes.
+        contentBody:
+          typeof contentBody === "string" ? contentBody.slice(0, 2000) : "",
+        reason,
+        ...(details ? { details } : {}),
+        reporterId: user.uid,
+        status: "open",
+        createdAt,
+      });
+
+      const currentCount = content.get("reportCount");
+      const reportCount =
+        (typeof currentCount === "number" ? currentCount : 0) + 1;
+      transaction.update(contentReference, {
+        reportCount: FieldValue.increment(1),
+        ...(reportCount >= AUTO_HIDE_REPORT_COUNT && content.get("hidden") !== true
+          ? { hidden: true, hiddenAt: createdAt }
+          : {}),
+      });
+      return { alreadyReported: false };
+    });
+
+    response.status(201).json({ reported: true, ...result });
+  }),
+);
+
+// Blocks or unblocks a user. Blocked users' posts and comments are hidden from
+// the blocker. The block list is private to the blocker.
+app.post(
+  "/moderation/blocks/:userId",
+  verifyAppCheck,
+  authenticate,
+  rateLimit("blocks", 60, HOUR),
+  asyncHandler(async (request, response) => {
+    const user = getAuthenticatedUser(request);
+    const blockedUserId = requireDocumentId(request.params.userId, "userId");
+    if (blockedUserId === user.uid) {
+      throw new HttpError(400, "You can't block yourself.");
+    }
+    const body: unknown = request.body;
+    // The name the blocker saw, shown only in their own block list.
+    const name =
+      (isRecord(body) && optionalString(body.name, "name", 100)) ||
+      "Community member";
+
+    const reference = db
+      .collection("users")
+      .doc(user.uid)
+      .collection("blockedUsers")
+      .doc(blockedUserId);
+
+    const blocked = await db.runTransaction(async (transaction) => {
+      const existing = await transaction.get(reference);
+      if (existing.exists) {
+        transaction.delete(reference);
+        return false;
+      }
+      transaction.create(reference, {
+        userId: blockedUserId,
+        name,
+        createdAt: Timestamp.now(),
+      });
+      return true;
+    });
+
+    response.status(200).json({ userId: blockedUserId, blocked });
+  }),
+);
+
+// ---------------------------------------------------------------------------
+// Account deletion
+//
+// Deletes the user's profile and everything stored under it, their posts,
+// comments and likes, their profile picture and private uploads, and finally
+// their sign-in account. Published dumping reports stay up, because they do not
+// name the reporter; the link between the user and their reports is deleted.
+// Payment records are kept for accounting, linked only to the deleted user ID.
+
+// The user must have signed in (or re-entered their password) this recently.
+const ACCOUNT_DELETION_MAX_AUTH_AGE_SECONDS = 5 * 60;
+const BATCH_SIZE = 400;
+
+async function deleteDocuments(
+  references: DocumentReference[],
+): Promise<void> {
+  for (let start = 0; start < references.length; start += BATCH_SIZE) {
+    const batch = db.batch();
+    for (const reference of references.slice(start, start + BATCH_SIZE)) {
+      batch.delete(reference);
+    }
+    await batch.commit();
+  }
+}
+
+async function deleteUserData(userId: string): Promise<void> {
+  const userReference = db.collection("users").doc(userId);
+
+  // 1. The user's own posts, with their comments and likes. Other users'
+  //    copies of their likes on these posts go too.
+  const posts = await db
+    .collection("communityPosts")
+    .where("authorId", "==", userId)
+    .get();
+  for (const post of posts.docs) {
+    const likes = await post.ref.collection("likes").get();
+    await deleteDocuments(
+      likes.docs.map((like) =>
+        db.collection("users").doc(like.id).collection("likedPosts").doc(post.id),
+      ),
+    );
+    await db.recursiveDelete(post.ref);
+  }
+
+  // 2. The user's comments on other people's posts.
+  const comments = await db
+    .collectionGroup("comments")
+    .where("authorId", "==", userId)
+    .get();
+  for (const comment of comments.docs) {
+    const postReference = comment.ref.parent.parent;
+    await db.runTransaction(async (transaction) => {
+      const post = postReference ? await transaction.get(postReference) : null;
+      transaction.delete(comment.ref);
+      if (post?.exists) {
+        transaction.update(post.ref, { commentCount: FieldValue.increment(-1) });
+      }
+    });
+  }
+
+  // 3. The user's likes on other people's posts.
+  const likedPosts = await userReference.collection("likedPosts").get();
+  for (const likedPost of likedPosts.docs) {
+    const postReference = db.collection("communityPosts").doc(likedPost.id);
+    const likeReference = postReference.collection("likes").doc(userId);
+    await db.runTransaction(async (transaction) => {
+      const [post, like] = await Promise.all([
+        transaction.get(postReference),
+        transaction.get(likeReference),
+      ]);
+      if (!like.exists) return;
+      transaction.delete(likeReference);
+      if (post.exists) {
+        transaction.update(postReference, { likes: FieldValue.increment(-1) });
+      }
+    });
+  }
+
+  // 4. The link between the user and their dumping reports.
+  const reportOwners = await db
+    .collection("reportOwners")
+    .where("reporterId", "==", userId)
+    .get();
+  await deleteDocuments(reportOwners.docs.map((owner) => owner.ref));
+
+  // 5. Content reports: the ones the user filed are deleted; on reports about
+  //    the user's content, the copy of that content is removed.
+  const filedReports = await db
+    .collection("contentReports")
+    .where("reporterId", "==", userId)
+    .get();
+  await deleteDocuments(filedReports.docs.map((report) => report.ref));
+  const reportsAboutUser = await db
+    .collection("contentReports")
+    .where("contentAuthorId", "==", userId)
+    .get();
+  for (let start = 0; start < reportsAboutUser.docs.length; start += BATCH_SIZE) {
+    const batch = db.batch();
+    for (const report of reportsAboutUser.docs.slice(start, start + BATCH_SIZE)) {
+      batch.update(report.ref, {
+        contentBody: FieldValue.delete(),
+        contentDeleted: true,
+      });
+    }
+    await batch.commit();
+  }
+
+  // 6. Payments stay for accounting. Marking them stops a payment that is
+  //    still pending from writing back to the deleted profile.
+  const payments = await db
+    .collection("payments")
+    .where("userId", "==", userId)
+    .get();
+  for (let start = 0; start < payments.docs.length; start += BATCH_SIZE) {
+    const batch = db.batch();
+    for (const payment of payments.docs.slice(start, start + BATCH_SIZE)) {
+      batch.update(payment.ref, { userDeleted: true });
+    }
+    await batch.commit();
+  }
+
+  // 7. Files: the profile picture and any report photos never submitted.
+  await bucket
+    .file(`users/${userId}/profilePicture`)
+    .delete({ ignoreNotFound: true });
+  await bucket.deleteFiles({ prefix: `reports/${userId}/` });
+
+  // 8. The profile and all of its subcollections: saved items, notifications,
+  //    contributions, likedPosts, reports, blockedUsers.
+  await db.recursiveDelete(userReference);
+}
+
+app.post(
+  "/account/delete",
+  verifyAppCheck,
+  authenticate,
+  rateLimit("accountDeletion", 5, HOUR),
+  asyncHandler(async (request, response) => {
+    const user = getAuthenticatedUser(request);
+    const authAgeSeconds = Date.now() / 1000 - user.auth_time;
+    if (authAgeSeconds > ACCOUNT_DELETION_MAX_AUTH_AGE_SECONDS) {
+      throw new HttpError(
+        403,
+        "For your security, please enter your password again to delete your account.",
+      );
+    }
+
+    await deleteUserData(user.uid);
+    try {
+      await getAuth().deleteUser(user.uid);
+    } catch (error) {
+      if (
+        !(
+          typeof error === "object" &&
+          error !== null &&
+          "code" in error &&
+          error.code === "auth/user-not-found"
+        )
+      ) {
+        throw error;
+      }
+    }
+
+    response.status(200).json({ deleted: true });
   }),
 );
 

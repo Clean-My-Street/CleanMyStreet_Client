@@ -90,6 +90,9 @@ export default function RootLayout() {
       <Stack.Protected guard={!isSignedIn}>
         <Stack.Screen name="index" />
       </Stack.Protected>
+
+      {/* The privacy policy and terms are readable signed in or out. */}
+      <Stack.Screen name="legal" />
     </Stack>
   );
 }
