@@ -2,15 +2,17 @@ import {
   faComments,
   faHome,
   faNewspaper,
-  faUser,
   faUsers,
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
+import * as ExpoLocation from "expo-location";
 import { useRouter } from "expo-router";
-import { doc, onSnapshot } from 'firebase/firestore';
-import { JSX, useEffect, useState } from 'react';
+import { JSX, useCallback, useEffect, useRef, useState } from "react";
 import {
+  ActivityIndicator,
+  Alert,
   Image,
+  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -18,117 +20,303 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { auth, db } from '../services/firebase';
+import { ProfileNavButton } from "../components/ProfileNavButton";
+import {
+  isGooglePlacesConfigured,
+  searchNearbyWasteFacilities,
+  type NearbyWasteFacility,
+} from "../services/nearbyWasteFacilitiesService";
+import {
+  NEWS_CATEGORIES,
+  subscribeNewsArticles,
+  type NewsArticle,
+  type NewsCategory,
+} from "../services/newsService";
+import {
+  subscribeRecentReportedSites,
+  type ReportedSite,
+} from "../services/reportService";
+import { formatRelativeTime } from "../utils/formatRelativeTime";
+type Filter =
+  | "All"
+  | "Local News"
+  | "Nearby Dumping Sites"
+  | "Nearby Facilities"
+  | NewsCategory;
 
-type Category = "All" | "Most Popular" | "Recent News" | "Recycling" | "Sites";
+type NewsFeedItem =
+  | {
+      kind: "news";
+      id: string;
+      title: string;
+      story: string;
+      imageUrl: string | null;
+      publishedAt: Date;
+      category: NewsCategory;
+      article: NewsArticle;
+    }
+  | {
+      kind: "site";
+      id: string;
+      title: string;
+      story: string;
+      imageUrl: string | null;
+      publishedAt: Date;
+      category: string;
+      site: ReportedSite;
+      distanceKm: number | null;
+    };
 
-type NewsArticle = {
-  id: number;
-  title: string;
-  time: string;
-  category: Category;
-  story: string;
-};
-
-const articles: NewsArticle[] = [
-  {
-    id: 1,
-    title: "Community cleanup removes illegal dumping site",
-    time: "2 hours ago",
-    category: "Recent News",
-    story:
-      "Residents and community volunteers joined a cleanup campaign to remove waste from an illegal dumping site. The cleanup focused on removing household waste, plastic and other materials that had accumulated in the area. Community members were encouraged to continue reporting illegal dumping so that problem areas can be identified and addressed.",
-  },
-  {
-    id: 2,
-    title: "New recycling campaign encourages cleaner communities",
-    time: "5 hours ago",
-    category: "Recycling",
-    story:
-      "A new recycling campaign is encouraging residents to separate recyclable materials from general waste. The campaign aims to make recycling easier for communities while reducing the amount of waste that ends up in dumping areas. Residents can participate by separating recyclable materials and using available recycling collection points.",
-  },
-  {
-    id: 3,
-    title: "Residents report growing waste problem near local site",
-    time: "Yesterday",
-    category: "Sites",
-    story:
-      "Residents have reported an increase in waste around a local dumping site. The reported waste includes household rubbish and other discarded materials. The site has been added to the community monitoring list so that residents can follow its progress and future cleanup activities.",
-  },
-  {
-    id: 4,
-    title: "Volunteers help restore a neighbourhood park",
-    time: "Yesterday",
-    category: "Most Popular",
-    story:
-      "Local volunteers gathered to clean a neighbourhood park and surrounding streets. The group collected rubbish, cleared areas affected by illegal dumping and helped restore the space for community use. Organisers are encouraging residents to take part in future community cleanup campaigns.",
-  },
-  {
-    id: 5,
-    title: "How communities can help prevent illegal dumping",
-    time: "2 days ago",
-    category: "Sites",
-    story:
-      "Preventing illegal dumping requires participation from the entire community. Residents can help by reporting dumping sites, disposing of household waste correctly and encouraging others to keep public spaces clean. Early reporting can also help communities identify problem areas before they become larger dumping sites.",
-  },
+const filters: Filter[] = [
+  "All",
+  "Local News",
+  "Nearby Dumping Sites",
+  "Nearby Facilities",
+  ...NEWS_CATEGORIES,
 ];
+const nearbyRadiusKm = 25;
 
 export default function News(): JSX.Element {
   const router = useRouter();
-  const user = auth.currentUser;
-  const [profilePictureUrl, setProfilePictureUrl] = useState<string | null>(null);
-
-  useEffect(() => {
-  if (!user) {
-    setProfilePictureUrl(null);
-    return;
-  }
-
-  const userRef = doc(db, 'users', user.uid);
-
-  const unsubscribe = onSnapshot(
-    userRef,
-    (snapshot) => {
-      if (snapshot.exists()) {
-        const savedUrl = snapshot.data().profilePictureUrl;
-
-        setProfilePictureUrl(
-          typeof savedUrl === 'string' && savedUrl.trim() !== ''
-            ? savedUrl
-            : null
-     );
-      } else {
-        setProfilePictureUrl(null);
-      }
-    },
-    (error) => {
-      console.error('Error loading profile picture:', error);
-    }
+  const listRef = useRef<ScrollView>(null);
+  const [activeFilter, setActiveFilter] = useState<Filter>("All");
+  const [articles, setArticles] = useState<NewsArticle[]>([]);
+  const [sites, setSites] = useState<ReportedSite[]>([]);
+  const [isArticlesLoading, setIsArticlesLoading] = useState(true);
+  const [areSitesLoading, setAreSitesLoading] = useState(true);
+  const [articlesError, setArticlesError] = useState<string | null>(null);
+  const [sitesError, setSitesError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
+  const [nearbyRetryCount, setNearbyRetryCount] = useState(0);
+  const [nearbyFacilities, setNearbyFacilities] = useState<
+    NearbyWasteFacility[]
+  >([]);
+  const [isNearbyFacilitiesLoading, setIsNearbyFacilitiesLoading] =
+    useState(false);
+  const [nearbyFacilitiesError, setNearbyFacilitiesError] = useState<
+    string | null
+  >(null);
+  const [userLocation, setUserLocation] = useState<{
+    latitude: number;
+    longitude: number;
+  } | null>(null);
+  const [locationMessage, setLocationMessage] = useState(
+    "Getting your location...",
   );
-
-  return unsubscribe;
-}, [user?.uid]);
-
-
-  const [activeFilter, setActiveFilter] = useState<Category>("All");
+  const [isGettingLocation, setIsGettingLocation] = useState(true);
 
   const [selectedArticle, setSelectedArticle] = useState<NewsArticle | null>(
     null,
   );
   
 
-  const filteredArticles =
-    activeFilter === "All"
-      ? articles
-      : articles.filter((article) => article.category === activeFilter);
+  useEffect(() => {
+    const unsubscribeArticles = subscribeNewsArticles(
+      (nextArticles) => {
+        setArticles(nextArticles);
+        setIsArticlesLoading(false);
+      },
+      (error) => {
+        setArticlesError(error.message);
+        setIsArticlesLoading(false);
+      },
+    );
+    const unsubscribeSites = subscribeRecentReportedSites(
+      (nextSites) => {
+        setSites(nextSites);
+        setAreSitesLoading(false);
+      },
+      (error) => {
+        setSitesError(error.message);
+        setAreSitesLoading(false);
+      },
+    );
+    return () => {
+      unsubscribeArticles();
+      unsubscribeSites();
+    };
+  }, [retryCount]);
 
-  const filters: Category[] = [
-    "All",
-    "Most Popular",
-    "Recent News",
-    "Recycling",
-    "Sites",
-  ];
+  const getUserLocation = useCallback(async () => {
+    try {
+      let permission = await ExpoLocation.getForegroundPermissionsAsync();
+      if (permission.status !== "granted") {
+        permission = await ExpoLocation.requestForegroundPermissionsAsync();
+      }
+      if (permission.status !== "granted") {
+        setUserLocation(null);
+        setLocationMessage(
+          "Location permission was not granted. Showing reported sites without distance.",
+        );
+        return;
+      }
+
+      const position = await ExpoLocation.getCurrentPositionAsync({
+        accuracy: ExpoLocation.Accuracy.Balanced,
+      });
+      setUserLocation({
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+      });
+      setLocationMessage(
+        `Searching within ${nearbyRadiusKm} km for reported and mapped waste sites.`,
+      );
+    } catch (error) {
+      setUserLocation(null);
+      setLocationMessage(
+        error instanceof Error
+          ? `Location unavailable: ${error.message} Showing reported sites without distance.`
+          : "Location unavailable. Showing reported sites without distance.",
+      );
+    } finally {
+      setIsGettingLocation(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    // Location state updates follow asynchronous permission and GPS responses.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void getUserLocation();
+  }, [getUserLocation]);
+
+  useEffect(() => {
+    if (!userLocation) {
+      setNearbyFacilities([]);
+      setNearbyFacilitiesError(null);
+      setIsNearbyFacilitiesLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setIsNearbyFacilitiesLoading(true);
+    setNearbyFacilitiesError(null);
+    void searchNearbyWasteFacilities(userLocation, controller.signal)
+      .then(({ facilities, errors }) => {
+        if (controller.signal.aborted) return;
+        setNearbyFacilities(facilities);
+        setNearbyFacilitiesError(errors.length ? errors.join(" ") : null);
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setNearbyFacilities([]);
+        setNearbyFacilitiesError(
+          error instanceof Error
+            ? error.message
+            : "Nearby waste facilities could not be loaded.",
+        );
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setIsNearbyFacilitiesLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [nearbyRetryCount, userLocation]);
+
+  const retryFeeds = () => {
+    setIsArticlesLoading(true);
+    setAreSitesLoading(true);
+    setArticlesError(null);
+    setSitesError(null);
+    setRetryCount((count) => count + 1);
+    setNearbyRetryCount((count) => count + 1);
+  };
+
+  const retryNearbyFacilities = () => {
+    setNearbyFacilitiesError(null);
+    setIsNearbyFacilitiesLoading(true);
+    setNearbyRetryCount((count) => count + 1);
+  };
+
+  const retryLocation = () => {
+    setIsGettingLocation(true);
+    setLocationMessage("Getting your location...");
+    void getUserLocation();
+  };
+
+  const siteItems: NewsFeedItem[] = sites
+    .map((site) => {
+      const distanceKm = userLocation
+        ? calculateDistanceKm(
+            userLocation.latitude,
+            userLocation.longitude,
+            site.latitude,
+            site.longitude,
+          )
+        : null;
+      return {
+        kind: "site" as const,
+        id: site.id,
+        title: `${site.wasteType} dumping site`,
+        story: site.description,
+        imageUrl: site.imageUrl,
+        publishedAt: site.createdAt,
+        category: `Reported site · ${formatReportStatus(site.status)}`,
+        site,
+        distanceKm,
+      };
+    })
+    .filter(
+      (item) =>
+        item.distanceKm === null || item.distanceKm <= nearbyRadiusKm,
+    )
+    .sort((first, second) => {
+      if (first.distanceKm !== null && second.distanceKm !== null) {
+        return first.distanceKm - second.distanceKm;
+      }
+      return second.publishedAt.getTime() - first.publishedAt.getTime();
+    });
+
+  const newsItems: NewsFeedItem[] = articles.map((article) => ({
+    kind: "news",
+    id: article.id,
+    title: article.title,
+    story: article.story,
+    imageUrl: article.imageUrl,
+    publishedAt: article.publishedAt,
+    category: article.category,
+    article,
+  }));
+
+  const allItems = [...newsItems, ...siteItems].sort(
+    (first, second) =>
+      second.publishedAt.getTime() - first.publishedAt.getTime(),
+  );
+  const filteredItems =
+    activeFilter === "All"
+      ? allItems
+      : activeFilter === "Local News"
+        ? newsItems
+        : activeFilter === "Nearby Dumping Sites"
+          ? siteItems
+          : activeFilter === "Nearby Facilities"
+            ? []
+          : activeFilter === "Sites"
+            ? [
+                ...newsItems.filter((item) => item.category === "Sites"),
+                ...siteItems,
+              ]
+            : newsItems.filter((item) => item.category === activeFilter);
+  const showNearbyFacilities =
+    activeFilter === "All" || activeFilter === "Nearby Facilities";
+
+  const showAllNews = () => {
+    setActiveFilter("All");
+    listRef.current?.scrollTo({ y: 0, animated: true });
+  };
+
+  const openFacilityMap = async (facility: NearbyWasteFacility) => {
+    try {
+      await Linking.openURL(facility.mapsUrl);
+    } catch (error) {
+      Alert.alert(
+        "Could not open map",
+        error instanceof Error
+          ? error.message
+          : "Please try again later.",
+      );
+    }
+  };
 
   if (selectedArticle) {
     return (
@@ -150,16 +338,19 @@ export default function News(): JSX.Element {
                 />
               </View>
 
-              <Text style={styles.brandName}>News</Text>
+              <Text style={styles.brandName}>News And Sites</Text>
             </View>
 
             {/* Article */}
             <View style={styles.fullArticle}>
               <View style={styles.articleImageLarge}>
-                <Image
-                  source={require("../../assets/images/10.jpeg")}
-                  style={styles.articleImage}
-                />
+                {selectedArticle.imageUrl ? (
+                  <Image
+                    source={{ uri: selectedArticle.imageUrl }}
+                    style={styles.articleImage}
+                    resizeMode="cover"
+                  />
+                ) : null}
               </View>
 
               <Text style={styles.fullArticleTitle}>
@@ -167,18 +358,13 @@ export default function News(): JSX.Element {
               </Text>
 
               <Text style={styles.fullArticleTime}>
-                Posted {selectedArticle.time}
+                Posted {formatRelativeTime(selectedArticle.publishedAt)}
               </Text>
 
               <View style={styles.articleDivider} />
 
               <Text style={styles.storyText}>{selectedArticle.story}</Text>
 
-              <Text style={styles.storyText}>
-                CleanMyStreet encourages residents to stay involved in their
-                communities and report areas that need attention. Working
-                together can help keep public spaces cleaner and safer.
-              </Text>
             </View>
           </ScrollView>
 
@@ -212,25 +398,7 @@ export default function News(): JSX.Element {
             >
               <FontAwesomeIcon icon={faComments} size={20} color="#124A2A" />
             </Pressable>
-
-          <Pressable
-                        onPress={() => router.push('/profile')}
-                        accessibilityLabel="View profile"
-                        style={styles.profileNavButton}
-                    >
-                  {profilePictureUrl ? (
-                 <Image
-                source={{ uri: profilePictureUrl }}
-                  style={styles.profileNavImage}
-                  onError={() => {
-                  console.error('Failed to load profile picture image.');
-                  setProfilePictureUrl(null);
-                  }}
-                 />
-               ) : (
-                  <FontAwesomeIcon icon={faUser} size={20} color="#124A2A" />
-                    )}
-                </Pressable>
+            <ProfileNavButton />
           </View>
         </View>
       </SafeAreaView>
@@ -241,6 +409,7 @@ export default function News(): JSX.Element {
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.screen}>
         <ScrollView
+          ref={listRef}
           contentContainerStyle={styles.content}
           showsVerticalScrollIndicator={false}
         >
@@ -256,7 +425,7 @@ export default function News(): JSX.Element {
               />
             </View>
 
-            <Text style={styles.brandName}>News</Text>
+            <Text style={styles.brandName}>News And Sites</Text>
           </View>
 
           {/* Filters */}
@@ -288,46 +457,220 @@ export default function News(): JSX.Element {
 
           {/* News heading */}
           <Text style={styles.latestTitle}>
-            {activeFilter === "All" ? "Latest News" : activeFilter}
+            {activeFilter === "All" ? "News And Sites" : activeFilter}
           </Text>
 
-          {/* News Cards */}
-          <View style={styles.newsList}>
-            {filteredArticles.map((article) => (
-              <Pressable
-                key={article.id}
-                style={styles.newsCard}
-                onPress={() => setSelectedArticle(article)}
-              >
-                <View style={styles.newsCardText}>
-                  <Text style={styles.newsTitle} numberOfLines={3}>
-                    {article.title}
-                  </Text>
-
-                  <Text style={styles.newsTime}>{article.time}</Text>
-
-                  <View style={styles.categoryBadge}>
-                    <Text style={styles.categoryText}>{article.category}</Text>
-                  </View>
-                </View>
-
-                <View style={styles.newsImage}>
-                  <Image
-                    source={require("../../assets/images/13.jpeg")}
-                    style={styles.articleImage}
-                  />
-                </View>
-              </Pressable>
-            ))}
-          </View>
-
-          {filteredArticles.length === 0 && (
-            <View style={styles.emptyContainer}>
-              <Text style={styles.emptyText}>
-                No news available for this category.
+          {(activeFilter === "All" ||
+            activeFilter === "Nearby Dumping Sites" ||
+            activeFilter === "Nearby Facilities" ||
+            activeFilter === "Sites") && (
+            <View style={styles.locationNotice}>
+              <Text style={styles.locationNoticeText}>
+                {locationMessage}
               </Text>
+              {!userLocation && !isGettingLocation && (
+                <Pressable
+                  onPress={retryLocation}
+                  accessibilityRole="button"
+                  accessibilityLabel="Enable location for nearby sites"
+                  style={styles.locationAction}
+                >
+                  <Text style={styles.retryText}>Try location</Text>
+                </Pressable>
+              )}
             </View>
           )}
+
+          {showNearbyFacilities && (
+            <View style={styles.facilitiesSection}>
+              <Text style={styles.facilitiesHeading}>
+                Nearby waste facilities
+              </Text>
+              <Text style={styles.facilitiesAttribution}>
+                {isGooglePlacesConfigured()
+                  ? "Google Places · OpenStreetMap data © OpenStreetMap contributors · within 25 km"
+                  : "OpenStreetMap data © OpenStreetMap contributors · within 25 km. Configure a Google Places for business listings."}
+              </Text>
+              {nearbyFacilitiesError && (
+                <Text style={styles.facilitiesError}>
+                  Some facility sources could not be loaded:{" "}
+                  {nearbyFacilitiesError}
+                </Text>
+              )}
+              {isNearbyFacilitiesLoading && (
+                <View style={styles.facilitiesLoading}>
+                  <ActivityIndicator color="#36B86B" />
+                  <Text style={styles.facilitiesStatus}>
+                    Searching near your location...
+                  </Text>
+                </View>
+              )}
+              {!isNearbyFacilitiesLoading &&
+                nearbyFacilities.length === 0 &&
+                !nearbyFacilitiesError && (
+                  <Text style={styles.facilitiesStatus}>
+                    {userLocation
+                      ? "No mapped landfills, recycling centres, waste disposal sites or transfer stations found within 25 km."
+                      : "Allow location access to find nearby waste facilities."}
+                  </Text>
+                )}
+              {nearbyFacilities.map((facility) => (
+                <Pressable
+                  key={facility.id}
+                  style={styles.facilityCard}
+                  onPress={() => void openFacilityMap(facility)}
+                  accessibilityRole="link"
+                  accessibilityLabel={`Open ${facility.name} in maps`}
+                >
+                  <View style={styles.facilityCardHeader}>
+                    <Text style={styles.facilityName} numberOfLines={2}>
+                      {facility.name}
+                    </Text>
+                    <Text style={styles.facilityDistance}>
+                      {facility.distanceKm.toFixed(1)} km
+                    </Text>
+                  </View>
+                  <View style={styles.facilityCategoryBadge}>
+                    <Text style={styles.facilityCategory}>
+                      {facility.category}
+                    </Text>
+                  </View>
+                  {facility.address && (
+                    <Text style={styles.facilityDetail}>
+                      {facility.address}
+                    </Text>
+                  )}
+                  {facility.phoneNumber && (
+                    <Text style={styles.facilityDetail}>
+                      {facility.phoneNumber}
+                    </Text>
+                  )}
+                  {facility.rating !== null && (
+                    <Text style={styles.facilityDetail}>
+                      Rating: {facility.rating.toFixed(1)} / 5
+                    </Text>
+                  )}
+                  <Text style={styles.facilitySource}>
+                    Source: {facility.source} · Open in maps
+                  </Text>
+                </Pressable>
+              ))}
+              {nearbyFacilitiesError && (
+                <Pressable
+                  onPress={retryNearbyFacilities}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.retryText}>Retry facility search</Text>
+                </Pressable>
+              )}
+            </View>
+          )}
+
+          {/* News and reported-site cards */}
+          <View style={styles.newsList}>
+            {filteredItems.map((item) =>
+              item.kind === "news" ? (
+                <Pressable
+                  key={`news-${item.id}`}
+                  style={styles.newsCard}
+                  onPress={() => setSelectedArticle(item.article)}
+                  accessibilityRole="button"
+                >
+                  <View style={styles.newsCardText}>
+                    <Text style={styles.newsTitle} numberOfLines={3}>
+                      {item.title}
+                    </Text>
+                    <Text style={styles.newsTime}>
+                      {formatRelativeTime(item.publishedAt)}
+                    </Text>
+                    <View style={styles.categoryBadge}>
+                      <Text style={styles.categoryText}>
+                        News article · {item.category}
+                      </Text>
+                    </View>
+                  </View>
+                  <View style={styles.newsImage}>
+                    {item.imageUrl ? (
+                      <Image
+                        source={{ uri: item.imageUrl }}
+                        style={styles.articleImage}
+                        resizeMode="cover"
+                      />
+                    ) : null}
+                  </View>
+                </Pressable>
+              ) : (
+                <View key={`site-${item.id}`} style={styles.newsCard}>
+                  <View style={styles.newsCardText}>
+                    <Text style={styles.newsTitle} numberOfLines={2}>
+                      {item.title}
+                    </Text>
+                    <Text style={styles.newsTime}>
+                      {formatRelativeTime(item.publishedAt)}
+                    </Text>
+                    <Text style={styles.siteDistance}>
+                      {item.distanceKm === null
+                        ? "Distance unavailable"
+                        : `${item.distanceKm.toFixed(1)} km away`}
+                    </Text>
+                    <View style={styles.siteCategoryBadge}>
+                      <Text style={styles.categoryText}>{item.category}</Text>
+                    </View>
+                    <Text style={styles.siteDescription} numberOfLines={3}>
+                      {item.story}
+                    </Text>
+                  </View>
+                  <View style={styles.newsImage}>
+                    <Image
+                      source={
+                        item.imageUrl
+                          ? { uri: item.imageUrl }
+                          : require("../../assets/images/dumpingsite.jpeg")
+                      }
+                      style={styles.articleImage}
+                    />
+                  </View>
+                </View>
+              ),
+            )}
+          </View>
+
+          {activeFilter !== "Nearby Facilities" &&
+          (isArticlesLoading || areSitesLoading) ? (
+            <View style={styles.emptyContainer}>
+              <ActivityIndicator color="#36B86B" />
+            </View>
+          ) : activeFilter !== "Nearby Facilities" &&
+            (articlesError || sitesError) ? (
+            <View style={styles.emptyContainer}>
+              <Text style={styles.emptyText}>
+                {[articlesError, sitesError]
+                  .filter(Boolean)
+                  .join(" ")}
+              </Text>
+              <Pressable
+                onPress={retryFeeds}
+                accessibilityRole="button"
+              >
+                <Text style={styles.retryText}>Try again</Text>
+              </Pressable>
+            </View>
+          ) : activeFilter !== "Nearby Facilities" ? (
+            filteredItems.length === 0 && (
+              <View style={styles.emptyContainer}>
+                <Text style={styles.emptyText}>
+                  {activeFilter === "Nearby Dumping Sites" ||
+                  activeFilter === "Sites"
+                    ? userLocation
+                      ? "No reported dumping sites found nearby."
+                      : "No recent reported dumping sites are available."
+                    : activeFilter === "All"
+                      ? "No local news articles or reported sites are available yet."
+                      : "No local news available for this category."}
+                </Text>
+              </View>
+            )
+          ) : null}
         </ScrollView>
 
         {/* Bottom Navigation */}
@@ -339,7 +682,10 @@ export default function News(): JSX.Element {
             <FontAwesomeIcon icon={faHome} size={20} color="#124A2A" />
           </Pressable>
 
-          <Pressable onPress={() => {}} accessibilityLabel="View News">
+          <Pressable
+            onPress={showAllNews}
+            accessibilityLabel="View News And Sites"
+          >
             <FontAwesomeIcon icon={faNewspaper} size={20} color="#36B86B" />
           </Pressable>
 
@@ -357,28 +703,33 @@ export default function News(): JSX.Element {
           >
             <FontAwesomeIcon icon={faUsers} size={20} color="#124A2A" />
           </Pressable>
-           <Pressable
-              onPress={() => router.push('/profile')}
-              accessibilityLabel="View profile"
-              style={styles.profileNavButton}
-          >
-        {profilePictureUrl ? (
-       <Image
-      source={{ uri: profilePictureUrl }}
-        style={styles.profileNavImage}
-        onError={() => {
-        console.error('Failed to load profile picture image.');
-        setProfilePictureUrl(null);
-        }}
-       />
-     ) : (
-        <FontAwesomeIcon icon={faUser} size={20} color="#124A2A" />
-          )}
-      </Pressable>
+          <ProfileNavButton />
         </View>
       </View>
     </SafeAreaView>
   );
+}
+
+function calculateDistanceKm(
+  latitude: number,
+  longitude: number,
+  targetLatitude: number,
+  targetLongitude: number,
+): number {
+  const radians = (degrees: number) => (degrees * Math.PI) / 180;
+  const latitudeDifference = radians(targetLatitude - latitude);
+  const longitudeDifference = radians(targetLongitude - longitude);
+  const calculation =
+    Math.sin(latitudeDifference / 2) ** 2 +
+    Math.cos(radians(latitude)) *
+      Math.cos(radians(targetLatitude)) *
+      Math.sin(longitudeDifference / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(calculation), Math.sqrt(1 - calculation));
+}
+
+function formatReportStatus(status: string): string {
+  if (status === "pending_verification") return "pending verification";
+  return status.replace(/_/g, " ");
 }
 
 const styles = StyleSheet.create({
@@ -443,7 +794,8 @@ const styles = StyleSheet.create({
   },
 
   brandName: {
-    fontSize: 22,
+    flexShrink: 1,
+    fontSize: 19,
     fontWeight: "700",
     color: "#17201A",
   },
@@ -480,6 +832,99 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     color: "#17201A",
     marginBottom: 14,
+  },
+  locationNotice: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    marginBottom: 12,
+  },
+  locationNoticeText: {
+    flex: 1,
+    color: "#68706A",
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  locationAction: { paddingVertical: 4, paddingLeft: 8 },
+  facilitiesSection: {
+    gap: 10,
+    marginBottom: 20,
+  },
+  facilitiesHeading: {
+    color: "#17201A",
+    fontSize: 18,
+    fontWeight: "700",
+  },
+  facilitiesAttribution: {
+    color: "#68706A",
+    fontSize: 11,
+    lineHeight: 16,
+  },
+  facilitiesError: {
+    color: "#9B3B2E",
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  facilitiesLoading: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingVertical: 8,
+  },
+  facilitiesStatus: {
+    color: "#68706A",
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  facilityCard: {
+    borderRadius: 16,
+    backgroundColor: "#EAF4ED",
+    borderWidth: 1,
+    borderColor: "#D3E5D8",
+    padding: 14,
+    gap: 7,
+  },
+  facilityCardHeader: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  facilityName: {
+    flex: 1,
+    color: "#17201A",
+    fontSize: 15,
+    lineHeight: 21,
+    fontWeight: "700",
+  },
+  facilityDistance: {
+    color: "#267747",
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  facilityCategoryBadge: {
+    alignSelf: "flex-start",
+    backgroundColor: "#3E6475",
+    borderRadius: 10,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+  },
+  facilityCategory: {
+    color: "#FFFFFF",
+    fontSize: 10,
+    fontWeight: "700",
+  },
+  facilityDetail: {
+    color: "#4D554F",
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  facilitySource: {
+    color: "#267747",
+    fontSize: 11,
+    fontWeight: "600",
+    marginTop: 2,
   },
 
   /* News cards */
@@ -523,6 +968,24 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
     borderRadius: 10,
   },
+  siteCategoryBadge: {
+    alignSelf: "flex-start",
+    backgroundColor: "#3E6475",
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 10,
+    marginBottom: 8,
+  },
+  siteDistance: {
+    color: "#4D554F",
+    fontSize: 12,
+    marginBottom: 8,
+  },
+  siteDescription: {
+    color: "#4D554F",
+    fontSize: 12,
+    lineHeight: 17,
+  },
 
   categoryText: {
     color: "#FFFFFF",
@@ -558,6 +1021,13 @@ const styles = StyleSheet.create({
   emptyText: {
     color: "#68706A",
     fontSize: 14,
+  },
+
+  retryText: {
+    color: "#36B86B",
+    fontSize: 14,
+    fontWeight: "600",
+    marginTop: 10,
   },
 
   /* Full article */
@@ -603,14 +1073,13 @@ const styles = StyleSheet.create({
     color: "#27332B",
     marginBottom: 18,
   },
-
   /* Bottom navigation */
   bottomNav: {
     position: "absolute",
     bottom: 0,
     left: 0,
     right: 0,
-    height: 78,
+    minHeight: 68,
     backgroundColor: "#FFFFFF",
     borderTopWidth: 1,
     borderTopColor: "#E2E6E3",
@@ -621,36 +1090,17 @@ const styles = StyleSheet.create({
   },
 
   addButton: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: "#36B86B",
-    alignItems: "center",
-    justifyContent: "center",
-  },
+    width: 42, 
+    height: 42, 
+    borderRadius: 21, 
+    borderWidth: 1, 
+    borderColor: '#68706A', 
+    alignItems: 'center', 
+    justifyContent: 'center' },
 
-  addButtonText: {
-    color: "#FFFFFF",
-    fontSize: 30,
-    fontWeight: "400",
-    marginTop: -2,
-  },
 
-  
- profileNavButton: {
-  width: 36,
-  height: 36,
-  alignItems: 'center',
-  justifyContent: 'center',
-},
+  addButtonText: { color: '#17201A', fontSize: 28, fontWeight: '300', lineHeight: 30 },
 
-profileNavImage: {
-  width: 28,
-  height: 28,
-  borderRadius: 14,
-  borderWidth: 1,
-  borderColor: '#36B86B',
-},
 });
 
 

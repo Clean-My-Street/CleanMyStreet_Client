@@ -1,27 +1,26 @@
+import "leaflet/dist/leaflet.css";
 import { createElement, useEffect, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import type { Report } from "../services/api";
-
-import "leaflet/dist/leaflet.css";
 
 declare const require: (moduleName: string) => any;
 
 type WebMapProps = {
   reports: Report[];
+  selectedReport: Report | null;
   onMarkerPress: (report: Report) => void;
 };
 
 export default function WebMap({
   reports,
+  selectedReport,
   onMarkerPress,
 }: WebMapProps) {
   const [mapComponents, setMapComponents] = useState<any>(null);
 
   useEffect(() => {
     try {
-      // Load Leaflet only after the browser has rendered the component.
       require("leaflet");
-
       const reactLeaflet = require("react-leaflet");
 
       setMapComponents({
@@ -50,7 +49,6 @@ export default function WebMap({
             (total, report) => total + report.latitude!,
             0,
           ) / reportsWithCoordinates.length,
-
           reportsWithCoordinates.reduce(
             (total, report) => total + report.longitude!,
             0,
@@ -66,44 +64,42 @@ export default function WebMap({
     );
   }
 
-  const {
-    MapContainer,
-    TileLayer,
-    CircleMarker,
-    Popup,
-  } = mapComponents;
+  const { MapContainer, TileLayer, CircleMarker, Popup } = mapComponents;
+
+  const selectedHasCoordinates =
+    selectedReport !== null &&
+    typeof selectedReport.latitude === "number" &&
+    typeof selectedReport.longitude === "number";
+
+  const mapCenter: [number, number] = selectedHasCoordinates
+    ? [selectedReport.latitude!, selectedReport.longitude!]
+    : center;
 
   return (
     <View style={styles.container}>
       {createElement(
         MapContainer,
         {
-          center,
-          zoom: 13,
+          center: mapCenter,
+          zoom: selectedHasCoordinates ? 17 : 13,
           scrollWheelZoom: true,
-          style: {
-            height: "245px",
-            width: "100%",
-          },
+          style: { height: "245px", width: "100%" },
         },
         createElement(TileLayer, {
           attribution:
             '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
           url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
         }),
-
         ...reportsWithCoordinates.map((report) =>
           createElement(
             CircleMarker,
             {
               key: report.id,
-              center: [
-                report.latitude!,
-                report.longitude!,
-              ],
-              radius: 9,
+              center: [report.latitude!, report.longitude!],
+              radius: selectedReport?.id === report.id ? 13 : 9,
               pathOptions: {
-                color: "#1E3A8A",
+                color:
+                  selectedReport?.id === report.id ? "#FFD700" : "#1E3A8A",
                 fillColor: "#36B86B",
                 fillOpacity: 1,
               },
@@ -114,11 +110,7 @@ export default function WebMap({
             createElement(
               Popup,
               null,
-              createElement(
-                "strong",
-                null,
-                report.wasteType || "Dumping Site",
-              ),
+              createElement("strong", null, report.wasteType || "Dumping Site"),
               createElement("br"),
               report.description,
             ),

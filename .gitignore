@@ -22,6 +22,7 @@ expo-env.d.ts
 .metro-health-check*
 
 # debug
+firebase-debug*.log
 npm-debug.*
 yarn-debug.*
 yarn-error.*
@@ -42,3 +43,14 @@ example
 # generated native folders
 /ios
 /android
+
+# Firebase emulator logs
+*-debug.log
+
+# Firebase Functions secrets for the emulator
+functions/.secret.local
+functions/.env
+
+# Local environment variables
+.env
+.env.*

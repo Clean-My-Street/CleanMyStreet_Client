@@ -32,18 +32,20 @@ export type WasteType =
   | 'Illegal Dumping';
 
 export type CreateReportInput = {
+  reportId: string;
   description: string;
   latitude: number;
   longitude: number;
   wasteType: WasteType;
+  siteName?: string;
 
-  // Keep imageUrl for compatibility with the existing submission screen.
+  // Existing single-image support.
   imageUrl?: string;
 
-  // New multiple-image support.
+  // Multiple-image support.
   imageUrls?: string[];
 
-  // New video support.
+  // Video support.
   videoUrl?: string | null;
 };
 
@@ -52,14 +54,9 @@ export type Report = {
   description: string;
   latitude: number | null;
   longitude: number | null;
-
-  // Existing single-image field.
   imageUrl: string | null;
-
-  // New media fields.
   imageUrls: string[];
   videoUrl: string | null;
-
   wasteType: WasteType | string | null;
   reporterId: string;
   status: string;
@@ -81,11 +78,32 @@ export type CommunityPost = {
   createdAt: string;
 };
 
+export type CommunityComment = {
+  id: string;
+  postId: string;
+  body: string;
+  authorId: string;
+  authorName: string;
+  createdAt: string;
+};
+
 export type Contribution = {
   id: string;
   campaignId: string;
   amount: number;
   currency: 'ZAR';
+  status: 'pledged';
+  createdAt: string;
+};
+
+export type OzowPaymentSession = {
+  id: string;
+  campaignId: string;
+  amount: number;
+  currency: 'ZAR';
+  status: 'pending';
+  isTest: boolean;
+  checkoutUrl: string;
   createdAt: string;
 };
 
@@ -117,13 +135,14 @@ export function getApiErrorMessage(
 export async function createReport(input: CreateReportInput) {
   const response = await api.post<{
     id: string;
+    campaignId?: string;
     status: string;
     createdAt: string;
     imageUrl?: string;
     imageUrls?: string[];
   }>('/reports', input);
 
-  console.log("BACKEND REPORT RESPONSE:", response.data);
+  console.log('BACKEND REPORT RESPONSE:', response.data);
 
   return response.data;
 }
@@ -132,7 +151,6 @@ export async function getReports(): Promise<Report[]> {
   const response = await api.get<Partial<Report>[]>('/reports');
 
   return response.data.map((report) => {
-    // Older reports only have imageUrl.
     const imageUrls =
       Array.isArray(report.imageUrls) && report.imageUrls.length > 0
         ? report.imageUrls
@@ -170,6 +188,28 @@ export async function createCommunityPost(input: {
   return response.data;
 }
 
+export async function toggleCommunityPostLike(postId: string) {
+  const response = await api.post<{
+    postId: string;
+    liked: boolean;
+    likes: number;
+  }>(`/community/posts/${encodeURIComponent(postId)}/likes`, {});
+
+  return response.data;
+}
+
+export async function createCommunityComment(
+  postId: string,
+  body: string,
+) {
+  const response = await api.post<CommunityComment>(
+    `/community/posts/${encodeURIComponent(postId)}/comments`,
+    { body },
+  );
+
+  return response.data;
+}
+
 // ---------------- CAMPAIGN FUNCTIONS ----------------
 
 export async function createCampaignContribution(
@@ -179,6 +219,30 @@ export async function createCampaignContribution(
   const response = await api.post<Contribution>(
     `/campaigns/${encodeURIComponent(campaignId)}/contributions`,
     { amount },
+  );
+
+  return response.data;
+}
+
+// Starts an Ozow payment.
+export async function createOzowPayment(
+  campaignId: string,
+  amount: number,
+  returnUrl: string,
+) {
+  const response = await api.post<OzowPaymentSession>(
+    `/campaigns/${encodeURIComponent(campaignId)}/payments`,
+    { amount, returnUrl },
+  );
+
+  return response.data;
+}
+
+// Checks a pending payment's status with Ozow.
+export async function verifyPayment(paymentId: string) {
+  const response = await api.post<{ id: string; status: string }>(
+    `/payments/${encodeURIComponent(paymentId)}/verify`,
+    {},
   );
 
   return response.data;

@@ -1,13 +1,12 @@
 import {
+  faBookmark,
   faHome,
   faNewspaper,
-  faUser,
-  faUsers
+  faUsers,
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
-import { useRouter } from 'expo-router';
-import { doc, onSnapshot } from 'firebase/firestore';
-import { JSX, useEffect, useState } from 'react';
+import { router } from "expo-router";
+import { JSX } from "react";
 import {
   Image,
   Pressable,
@@ -17,50 +16,18 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { auth, db } from '../services/firebase';
+import { ProfileNavButton } from "../components/ProfileNavButton";
+import { useSavedItems } from "../hooks/useSavedItems";
 
 
 export default function PreviewCampaign(): JSX.Element {
-  
-  const router = useRouter();
-  const user = auth.currentUser;
-  const [profilePictureUrl, setProfilePictureUrl] = useState<string | null>(null);
-
-  useEffect(() => {
-  if (!user) {
-    setProfilePictureUrl(null);
-    return;
-  }
-
-  const userRef = doc(db, 'users', user.uid);
-
-  const unsubscribe = onSnapshot(
-    userRef,
-    (snapshot) => {
-      if (snapshot.exists()) {
-        const savedUrl = snapshot.data().profilePictureUrl;
-
-        setProfilePictureUrl(
-          typeof savedUrl === 'string' && savedUrl.trim() !== ''
-            ? savedUrl
-            : null
-     );
-      } else {
-        setProfilePictureUrl(null);
-      }
-    },
-    (error) => {
-      console.error('Error loading profile picture:', error);
-    }
-  );
-
-  return unsubscribe;
-}, [user?.uid]);
-
-
-
-
-
+  const savedItemsState = useSavedItems();
+  const campaignToSave = {
+    itemId: "musgrave-road-cleanup",
+    type: "campaign" as const,
+    title: "Musgrave Rd Cleanup",
+    detail: "Community campaign · Funding open",
+  };
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -109,8 +76,37 @@ export default function PreviewCampaign(): JSX.Element {
           </View>
 
           <View style={styles.details}>
-            <View style={styles.statusPill}>
-              <Text style={styles.statusText}>Funding Open</Text>
+            <View style={styles.statusAndSave}>
+              <View style={styles.statusPill}>
+                <Text style={styles.statusText}>Funding Open</Text>
+              </View>
+              <Pressable
+                style={styles.saveCampaignButton}
+                onPress={() =>
+                  void savedItemsState.toggleSavedItem(campaignToSave)
+                }
+                disabled={
+                  savedItemsState.isLoading ||
+                  savedItemsState.isPending(campaignToSave)
+                }
+                accessibilityRole="button"
+                accessibilityLabel={`${
+                  savedItemsState.isSaved(campaignToSave) ? "Remove" : "Save"
+                } Musgrave Road Cleanup campaign`}
+              >
+                <FontAwesomeIcon
+                  icon={faBookmark}
+                  size={14}
+                  color={
+                    savedItemsState.isSaved(campaignToSave)
+                      ? "#1F7A3F"
+                      : "#68706A"
+                  }
+                />
+                <Text style={styles.saveCampaignText}>
+                  {savedItemsState.isSaved(campaignToSave) ? "Saved" : "Save"}
+                </Text>
+              </Pressable>
             </View>
 
             <Text style={styles.sectionLabel}>Description</Text>
@@ -140,14 +136,13 @@ export default function PreviewCampaign(): JSX.Element {
             onPress={() => router.push("/news")}
             accessibilityLabel="View News"
           >
-            <view>
               {" "}
               <FontAwesomeIcon
                 icon={faNewspaper}
                 size={20}
                 color="#124A2A"
-              />{" "}
-            </view>
+              />
+              {" "}
           </Pressable>
           <Pressable style={styles.addButton} onPress={() => {}}>
             <Text style={styles.addButtonText}>+</Text>
@@ -158,24 +153,7 @@ export default function PreviewCampaign(): JSX.Element {
           >
             <FontAwesomeIcon icon={faUsers} size={20} color="#124A2A" />
           </Pressable>
-<Pressable
-              onPress={() => router.push('/profile')}
-              accessibilityLabel="View profile"
-              style={styles.profileNavButton}
-          >
-        {profilePictureUrl ? (
-       <Image
-      source={{ uri: profilePictureUrl }}
-        style={styles.profileNavImage}
-        onError={() => {
-        console.error('Failed to load profile picture image.');
-        setProfilePictureUrl(null);
-        }}
-       />
-     ) : (
-        <FontAwesomeIcon icon={faUser} size={20} color="#124A2A" />
-          )}
-      </Pressable>
+          <ProfileNavButton />
         </View>
       </View>
     </SafeAreaView>
@@ -262,6 +240,25 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingVertical: 5,
     marginBottom: 5,
+  },
+  statusAndSave: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  saveCampaignButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 8,
+    backgroundColor: "#EAF5ED",
+  },
+  saveCampaignText: {
+    color: "#1F7A3F",
+    fontSize: 10,
+    fontWeight: "700",
   },
   statusText: { color: "#36A965", fontSize: 9 },
   sectionLabel: {

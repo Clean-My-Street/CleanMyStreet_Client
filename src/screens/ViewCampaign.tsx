@@ -1,17 +1,18 @@
 import {
   faArrowLeft,
+  faBuildingColumns,
   faCheck,
+  faHandshake,
   faHome,
   faMap,
   faShareNodes,
-  faUser,
   faUsers,
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
-import { useRouter } from 'expo-router';
-import { doc, onSnapshot } from 'firebase/firestore';
-import { JSX, useEffect, useState } from "react";
+import { useRouter } from "expo-router";
+import { JSX, useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
   Image,
   Keyboard,
@@ -23,81 +24,173 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { auth, db } from '../services/firebase';
-
+import { ProfileNavButton } from "../components/ProfileNavButton";
+import { useCampaign } from "../hooks/useCampaign";
 import {
   createCampaignContribution,
-  FEATURED_CAMPAIGN_ID,
   getApiErrorMessage,
 } from "../services/api";
+import {
+  campaignStatusLabel,
+  fundedPercent as fundedPercentOf,
+} from "../services/campaignService";
+import { startOzowCheckout } from "../services/paymentService";
+import { shareCampaign } from "../services/shareService";
+
+type ContributionMethod = "ozow" | "pledge";
+
+const MAX_PLEDGE_AMOUNT = 50000;
+
+function formatRand(amount: number): string {
+  return `R${amount.toLocaleString("en-ZA")}`;
+}
+
+function amountLabel(value: string): string {
+  const amount = Number(value);
+  return Number.isSafeInteger(amount) && amount > 0 ? formatRand(amount) : "";
+}
+
+function MethodOption({
+  icon,
+  title,
+  detail,
+  badge,
+  selected,
+  onPress,
+}: {
+  icon: typeof faHandshake;
+  title: string;
+  detail: string;
+  badge?: string;
+  selected: boolean;
+  onPress: () => void;
+}): JSX.Element {
+  return (
+    <Pressable
+      style={[styles.methodOption, selected && styles.methodOptionSelected]}
+      onPress={onPress}
+      accessibilityRole="radio"
+      accessibilityState={{ checked: selected }}
+      accessibilityLabel={`${title}. ${detail}`}
+    >
+      <View style={styles.methodIcon}>
+        <FontAwesomeIcon icon={icon} size={14} color="#124A2A" />
+      </View>
+      <View style={styles.methodCopy}>
+        <View style={styles.methodTitleRow}>
+          <Text style={styles.methodTitle}>{title}</Text>
+          {badge ? <Text style={styles.methodBadge}>{badge}</Text> : null}
+        </View>
+        <Text style={styles.methodDetail}>{detail}</Text>
+      </View>
+      <View style={[styles.radioOuter, selected && styles.radioOuterSelected]}>
+        {selected ? <View style={styles.radioInner} /> : null}
+      </View>
+    </Pressable>
+  );
+}
 
 export default function ViewCampaign(): JSX.Element {
-	const [contributionAmount, setContributionAmount] = useState("100");
-	const [isContributing, setIsContributing] = useState(false);
+  const router = useRouter();
+  const [contributionAmount, setContributionAmount] = useState("100");
+  const [isContributing, setIsContributing] = useState(false);
+  const [method, setMethod] = useState<ContributionMethod>("ozow");
+  const [paymentError, setPaymentError] = useState<string | null>(null);
 
-	const submitContribution = async () => {
-	  const amount = Number(contributionAmount);
-	  if (!Number.isSafeInteger(amount) || amount <= 0) {
-	    Alert.alert(
-	      "Invalid amount",
-	      "Enter a positive whole-number amount in ZAR.",
-	    );
-	    return;
-	  }
-	  if (isContributing) return;
+  const { campaignId, campaign, isLoading, error } = useCampaign();
+  const fundedPercent = campaign ? fundedPercentOf(campaign) : 0;
+  const isOpenForPledges = campaign?.status === "funding";
 
-	  Keyboard.dismiss();
-	  setIsContributing(true);
-	  try {
-	    await createCampaignContribution(FEATURED_CAMPAIGN_ID, amount);
-	    Alert.alert("Pledge recorded", `Your R${amount} pledge has been saved.`);
-	  } catch (error) {
-	    Alert.alert(
-	      "Pledge not recorded",
-	      getApiErrorMessage(error, "Please try again."),
-	    );
-	  } finally {
-	    setIsContributing(false);
-	  }
-	};
-    const router = useRouter();
-    const user = auth.currentUser;
-    const [profilePictureUrl, setProfilePictureUrl] = useState<string | null>(null);
-  
-    useEffect(() => {
-    if (!user) {
-      setProfilePictureUrl(null);
+  const submitContribution = async (): Promise<void> => {
+    if (!campaign || !isOpenForPledges) return;
+
+    const amount = Number(contributionAmount);
+
+    if (
+      !Number.isSafeInteger(amount) ||
+      amount <= 0 ||
+      amount > MAX_PLEDGE_AMOUNT
+    ) {
+      Alert.alert(
+        "Invalid amount",
+        `Enter a whole-number amount from R1 to ${formatRand(MAX_PLEDGE_AMOUNT)}.`,
+      );
       return;
     }
-  
-    const userRef = doc(db, 'users', user.uid);
-  
-    const unsubscribe = onSnapshot(
-      userRef,
-      (snapshot) => {
-        if (snapshot.exists()) {
-          const savedUrl = snapshot.data().profilePictureUrl;
-  
-          setProfilePictureUrl(
-            typeof savedUrl === 'string' && savedUrl.trim() !== ''
-              ? savedUrl
-              : null
-       );
-        } else {
-          setProfilePictureUrl(null);
-        }
-      },
-      (error) => {
-        console.error('Error loading profile picture:', error);
-      }
-    );
-  
-    return unsubscribe;
-  }, [user?.uid]);
-  
-  
 
-	return (
+    if (isContributing) return;
+
+    Keyboard.dismiss();
+    setIsContributing(true);
+
+    if (method === "ozow") {
+      setPaymentError(null);
+
+      try {
+        const result = await startOzowCheckout(campaignId, amount);
+
+        if (result.kind === "returned") {
+          router.push({
+            pathname: "/paymentresult",
+            params: { paymentId: result.paymentId },
+          });
+        }
+      } catch (paymentError) {
+        const message = getApiErrorMessage(
+          paymentError,
+          "Please try again.",
+        );
+        setPaymentError(message);
+        Alert.alert("Couldn't start the payment", message);
+      } finally {
+        setIsContributing(false);
+      }
+
+      return;
+    }
+
+    try {
+      await createCampaignContribution(campaignId, amount);
+      Alert.alert("Pledge recorded", `Your ${formatRand(amount)} pledge has been saved.`);
+    } catch (pledgeError) {
+      Alert.alert(
+        "Pledge not recorded",
+        getApiErrorMessage(pledgeError, "Please try again."),
+      );
+    } finally {
+      setIsContributing(false);
+    }
+  };
+
+  if (!campaign) {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <View style={[styles.screen, styles.centered]}>
+          {isLoading ? (
+            <ActivityIndicator color="#1F7A3F" />
+          ) : (
+            <>
+              <Text style={styles.campaignTitle}>
+                {error ? "Could not load campaign" : "Campaign not found"}
+              </Text>
+              <Text style={styles.description}>
+                {error ?? "This campaign may have been removed."}
+              </Text>
+              <Pressable
+                style={styles.contributeButton}
+                onPress={() => router.back()}
+                accessibilityRole="button"
+              >
+                <Text style={styles.contributeText}>Go back</Text>
+              </Pressable>
+            </>
+          )}
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.screen}>
         <ScrollView
@@ -108,36 +201,55 @@ export default function ViewCampaign(): JSX.Element {
             <Pressable
               onPress={() => router.back()}
               accessibilityLabel="Go back"
+              accessibilityRole="button"
             >
               <FontAwesomeIcon icon={faArrowLeft} size={16} color="#17201A" />
             </Pressable>
+
             <View style={styles.logoMark}>
               <Image
                 source={require("../../assets/images/cleanmystreet.png")}
                 style={styles.logo}
               />
             </View>
-            <Text style={styles.headerTitle}>Musgrave Rd Cleanup Campaign</Text>
+
+            <Text style={styles.headerTitle} numberOfLines={1}>
+              {campaign.title} Campaign
+            </Text>
           </View>
 
           <View style={styles.photoPlaceholder}>
-            <Image
-              source={require("../../assets/images/dumpingsite.jpeg")}
-              style={styles.dumpingSiteImage}
-            />
+            {campaign.imageUrl ? (
+              <Image
+                source={{ uri: campaign.imageUrl }}
+                style={styles.dumpingSiteImage}
+                accessibilityLabel={`Photo for ${campaign.title}`}
+              />
+            ) : null}
           </View>
 
           <View style={styles.fundingPanel}>
             <Text style={styles.fundingSummary}>
-              R6,500 raised of R10,000 goal - 65%
+              {`${formatRand(campaign.pledgedAmount)} pledged of ${formatRand(
+                campaign.goalAmount,
+              )} goal - ${fundedPercent}%`}
             </Text>
-            <Text style={styles.fundingMeta}>23 backers - 4 days left</Text>
+
+            <Text style={styles.fundingMeta}>
+              {`${campaign.pledgeCount} ${
+                campaign.pledgeCount === 1 ? "pledge" : "pledges"
+              }`}
+            </Text>
+
             <View style={styles.progressTrack}>
-              <View style={styles.progressFill} />
+              <View
+                style={[styles.progressFill, { width: `${fundedPercent}%` }]}
+              />
             </View>
 
             <Text style={styles.sectionLabel}>Choose an amount</Text>
-            <Text style={styles.amountLabel}>Own amount</Text>
+            <Text style={styles.amountLabel}>Your amount</Text>
+
             <View style={styles.amountRow}>
               {["50", "100", "250"].map((preset) => (
                 <Pressable
@@ -152,6 +264,7 @@ export default function ViewCampaign(): JSX.Element {
                 </Pressable>
               ))}
             </View>
+
             <TextInput
               value={contributionAmount}
               onChangeText={setContributionAmount}
@@ -161,38 +274,105 @@ export default function ViewCampaign(): JSX.Element {
               style={styles.amountInput}
               accessibilityLabel="Contribution amount in ZAR"
             />
+
+            <Text style={styles.sectionLabel}>
+              How would you like to contribute?
+            </Text>
+
+            <View style={styles.methodList} accessibilityRole="radiogroup">
+              <MethodOption
+                icon={faBuildingColumns}
+                title="Pay now with Ozow"
+                detail="Instant EFT from your bank app. No card needed."
+                badge="Recommended"
+                selected={method === "ozow"}
+                onPress={() => setMethod("ozow")}
+              />
+
+              <MethodOption
+                icon={faHandshake}
+                title="Pledge to pay later"
+                detail="Promise an amount now and pay when the campaign is funded."
+                selected={method === "pledge"}
+                onPress={() => setMethod("pledge")}
+              />
+            </View>
+
+            {paymentError && method === "ozow" ? (
+              <Text style={styles.paymentError} accessibilityRole="alert">
+                {paymentError}
+              </Text>
+            ) : null}
+
             <Pressable
-              style={styles.contributeButton}
+              style={[
+                styles.contributeButton,
+                !isOpenForPledges && styles.contributeButtonDisabled,
+              ]}
               onPress={submitContribution}
-              disabled={isContributing}
+              disabled={isContributing || !isOpenForPledges}
               accessibilityRole="button"
             >
               <Text style={styles.contributeText}>
-                {isContributing ? "Submitting..." : "Contribute"}
+                {!isOpenForPledges
+                  ? campaignStatusLabel(campaign.status)
+                  : isContributing
+                    ? method === "ozow"
+                      ? "Opening Ozow..."
+                      : "Submitting..."
+                    : method === "ozow"
+                      ? `Pay ${amountLabel(contributionAmount)} with Ozow`
+                      : `Pledge ${amountLabel(contributionAmount)}`}
               </Text>
             </Pressable>
-            <Pressable style={styles.lightAction} onPress={() => {}}>
+
+            <Pressable
+              style={styles.lightAction}
+              onPress={() =>
+                Alert.alert(
+                  isOpenForPledges ? "Funding still open" : "Funding closed",
+                  isOpenForPledges
+                    ? `You can book a cleaning team once this campaign reaches its ${formatRand(
+                        campaign.goalAmount,
+                      )} goal.`
+                    : "This campaign is no longer accepting pledges.",
+                )
+              }
+              accessibilityRole="button"
+            >
               <Text style={styles.lightActionText}>
                 Book a cleaning team when funding is complete
               </Text>
             </Pressable>
-            <Pressable style={styles.lightAction} onPress={() => {}}>
+
+            <Pressable
+              style={styles.lightAction}
+              onPress={() => void shareCampaign(campaign)}
+              accessibilityRole="button"
+            >
               <FontAwesomeIcon icon={faShareNodes} size={13} color="#17201A" />
               <Text style={styles.lightActionText}>Share this campaign</Text>
             </Pressable>
           </View>
 
           <View style={styles.detailPanel}>
-            <Text style={styles.campaignTitle}>Musgrave Rd Cleanup</Text>
+            <Text style={styles.campaignTitle}>{campaign.title}</Text>
+
+            {campaign.location ? (
+              <Text style={styles.description}>{campaign.location}</Text>
+            ) : null}
+
             <Text style={styles.description}>
-              Help us clear a large illegal dumping site near the Botanic
-              Gardens entrance. Volunteers will remove litter, sort recyclable
-              waste, and restore the pavement edge for nearby residents.
+              {campaign.description || "No description yet."}
             </Text>
-            <Text style={styles.sectionLabel}>Recent Contributors</Text>
-            <Contributor name="Sipho N." amount="R250 - 3 hours ago" />
-            <Contributor name="Amina K." amount="R100 - yesterday" />
-            <Contributor name="Thando M." amount="R50 - yesterday" />
+
+            <Text style={styles.sectionLabel}>Contributors</Text>
+            <Contributor
+              name={`${campaign.pledgeCount} ${
+                campaign.pledgeCount === 1 ? "neighbour has" : "neighbours have"
+              } pledged`}
+              amount={`${formatRand(campaign.pledgedAmount)} in total`}
+            />
           </View>
         </ScrollView>
 
@@ -203,9 +383,14 @@ export default function ViewCampaign(): JSX.Element {
           >
             <FontAwesomeIcon icon={faHome} size={20} color="#124A2A" />
           </Pressable>
-          <Pressable accessibilityLabel="View sites">
+
+          <Pressable
+            onPress={() => router.push("/sites")}
+            accessibilityLabel="View sites"
+          >
             <FontAwesomeIcon icon={faMap} size={20} color="#124A2A" />
           </Pressable>
+
           <Pressable
             style={styles.addButton}
             onPress={() => router.push("/reportdumping")}
@@ -213,30 +398,15 @@ export default function ViewCampaign(): JSX.Element {
           >
             <Text style={styles.addButtonText}>+</Text>
           </Pressable>
+
           <Pressable
             onPress={() => router.push("/community")}
             accessibilityLabel="Open community messages"
           >
             <FontAwesomeIcon icon={faUsers} size={20} color="#124A2A" />
           </Pressable>
-<Pressable
-              onPress={() => router.push('/profile')}
-              accessibilityLabel="View profile"
-              style={styles.profileNavButton}
-          >
-        {profilePictureUrl ? (
-       <Image
-      source={{ uri: profilePictureUrl }}
-        style={styles.profileNavImage}
-        onError={() => {
-        console.error('Failed to load profile picture image.');
-        setProfilePictureUrl(null);
-        }}
-       />
-     ) : (
-        <FontAwesomeIcon icon={faUser} size={20} color="#124A2A" />
-          )}
-      </Pressable>
+
+          <ProfileNavButton />
         </View>
       </View>
     </SafeAreaView>
@@ -266,6 +436,13 @@ function Contributor({
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: "#FFFFFF" },
   screen: { flex: 1, backgroundColor: "#FFFFFF" },
+  centered: {
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    padding: 24,
+  },
+  contributeButtonDisabled: { opacity: 0.6 },
   content: { paddingBottom: 24 },
   header: {
     height: 48,
@@ -282,7 +459,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  logoText: { color: "#FFFFFF", fontSize: 8, fontWeight: "800" },
   logo: { width: 25, height: 25, resizeMode: "contain" },
   headerTitle: { flex: 1, color: "#17201A", fontSize: 11, marginLeft: 2 },
   photoPlaceholder: {
@@ -310,7 +486,6 @@ const styles = StyleSheet.create({
     marginVertical: 12,
   },
   progressFill: {
-    width: "65%",
     height: "100%",
     backgroundColor: "#36B86B",
     borderRadius: 3,
@@ -330,9 +505,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 5,
   },
-  amountChipSelected: {
-    backgroundColor: "#36B86B",
-  },
+  amountChipSelected: { backgroundColor: "#36B86B" },
   amountText: { color: "#176A39", fontSize: 10, fontWeight: "600" },
   amountInput: {
     minHeight: 38,
@@ -344,12 +517,84 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     marginBottom: 9,
   },
+  paymentError: {
+    color: "#C2412D",
+    backgroundColor: "#FFF4F2",
+    fontSize: 10,
+    borderRadius: 6,
+    padding: 8,
+    marginBottom: 8,
+  },
+  methodList: { gap: 7, marginBottom: 10 },
+  methodOption: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 9,
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1,
+    borderColor: "#D5D8D5",
+    borderRadius: 8,
+    padding: 10,
+  },
+  methodOptionSelected: {
+    borderColor: "#36B86B",
+    backgroundColor: "#F4FBF6",
+  },
+  methodIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    backgroundColor: "#DFF2E6",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  methodCopy: { flex: 1 },
+  methodTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    flexWrap: "wrap",
+  },
+  methodTitle: { color: "#17201A", fontSize: 11, fontWeight: "700" },
+  methodBadge: {
+    color: "#176A39",
+    backgroundColor: "#DFF2E6",
+    fontSize: 8,
+    fontWeight: "700",
+    borderRadius: 8,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    overflow: "hidden",
+  },
+  methodDetail: {
+    color: "#68706A",
+    fontSize: 9,
+    lineHeight: 13,
+    marginTop: 2,
+  },
+  radioOuter: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 1.5,
+    borderColor: "#AAB4AC",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  radioOuterSelected: { borderColor: "#124A2A" },
+  radioInner: {
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+    backgroundColor: "#124A2A",
+  },
   contributeButton: {
-    height: 34,
+    minHeight: 38,
     borderRadius: 6,
     backgroundColor: "#36B86B",
     alignItems: "center",
     justifyContent: "center",
+    paddingHorizontal: 8,
     marginBottom: 7,
   },
   contributeText: { color: "#FFFFFF", fontSize: 11, fontWeight: "700" },
@@ -409,18 +654,4 @@ const styles = StyleSheet.create({
     fontWeight: "300",
     lineHeight: 30,
   },
- profileNavButton: {
-  width: 36,
-  height: 36,
-  alignItems: 'center',
-  justifyContent: 'center',
-},
-
-profileNavImage: {
-  width: 28,
-  height: 28,
-  borderRadius: 14,
-  borderWidth: 1,
-  borderColor: '#36B86B',
-},
 });

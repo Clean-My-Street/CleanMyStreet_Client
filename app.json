@@ -1,3 +1,4 @@
+
 {
   "expo": {
     "name": "CleanMyStreet_Client",
@@ -10,21 +11,22 @@
     "ios": {
       "icon": "./assets/images/cleanmystreet.png"
     },
-"android": {
-  "adaptiveIcon": {
-    "backgroundColor": "#E6F4FE",
-    "foregroundImage": "./assets/images/cleanmystreet.png",
-    "backgroundImage": "./assets/images/cleanmystreet.png",
-    "monochromeImage": "./assets/images/cleanmystreet.png"
-  },
-  "permissions": [
-    "CAMERA",
-    "RECORD_AUDIO"
-  ],
-  "predictiveBackGestureEnabled": false
-},
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/images/cleanmystreet.png",
+        "backgroundImage": "./assets/images/cleanmystreet.png",
+        "monochromeImage": "./assets/images/cleanmystreet.png"
+      },
+      "permissions": [
+        "CAMERA",
+        "RECORD_AUDIO"
+      ],
+      "predictiveBackGestureEnabled": false,
+      "package": "com.anonymous.CleanMyStreet_Client"
+    },
     "web": {
-      "output": "static",
+      "output": "single",
       "favicon": "./assets/images/cleanmystreet.png"
     },
     "plugins": [
@@ -33,7 +35,7 @@
         "expo-splash-screen",
         {
           "backgroundColor": "#208AEF",
-          "image": "./assets/images/splash-icon.png",
+          "image": "./assets/images/cleanmystreet.png",
           "imageWidth": 76
         }
       ],
@@ -42,11 +44,37 @@
       "expo-asset",
       "expo-image",
       "expo-status-bar",
-      "expo-video"
+      "expo-video",
+      [
+        "expo-notifications",
+        {
+          "color": "#36B86B"
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow CleanMyStreet to use your location to find reported dumping sites and nearby waste facilities."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow CleanMyStreet to take a photo of a reported dumping site.",
+          "microphonePermission": "Allow CleanMyStreet to record audio with videos.",
+          "recordAudioAndroid": true
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "84481fe2-3363-4079-a370-8f79c8066fbf"
+      }
     }
   }
 }

@@ -7,14 +7,13 @@ import {
   faNewspaper,
   faRightFromBracket,
   faShieldHalved,
-  faUser,
   faUsers
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
-import { useRouter } from "expo-router";
-import { doc, onSnapshot } from 'firebase/firestore';
-import { JSX, useEffect, useState } from "react";
+import { router } from "expo-router";
+import { JSX } from "react";
 import {
+  Alert,
   Image,
   Pressable,
   ScrollView,
@@ -23,9 +22,9 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { auth, db } from "../services/firebase";
-
-
+import { ProfileNavButton } from "../components/ProfileNavButton";
+import { logoutUser } from "../services/authService";
+import { auth } from "../services/firebase";
 type ProfileRowProps = {
   icon: typeof faClock;
   label: string;
@@ -33,7 +32,6 @@ type ProfileRowProps = {
 };
 
 export default function Profile(): JSX.Element {
-  const router = useRouter();
   const user = auth.currentUser;
   const profileName =
     user?.displayName?.trim() || user?.email?.split("@")[0] || "User";
@@ -46,41 +44,16 @@ export default function Profile(): JSX.Element {
       .map((part) => part[0])
       .join("")
       .toUpperCase() || "U";
-
-
-  const [profilePictureUrl, setProfilePictureUrl] = useState<string | null>(null);
-
-  useEffect(() => {
-  if (!user) {
-    setProfilePictureUrl(null);
-    return;
-  }
-
-  const userRef = doc(db, 'users', user.uid);
-
-  const unsubscribe = onSnapshot(
-    userRef,
-    (snapshot) => {
-      if (snapshot.exists()) {
-        const savedUrl = snapshot.data().profilePictureUrl;
-
-        setProfilePictureUrl(
-          typeof savedUrl === 'string' && savedUrl.trim() !== ''
-            ? savedUrl
-            : null
-     );
-      } else {
-        setProfilePictureUrl(null);
-      }
-    },
-    (error) => {
-      console.error('Error loading profile picture:', error);
+  async function handleLogout() {
+    try {
+      await logoutUser();
+    } catch (error) {
+      Alert.alert(
+        "Could not log out",
+        error instanceof Error ? error.message : "Please try again.",
+      );
     }
-  );
-
-  return unsubscribe;
-}, [user?.uid]);
-
+  }
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.screen}>
@@ -158,7 +131,7 @@ export default function Profile(): JSX.Element {
           <ProfileRow
             icon={faRightFromBracket}
             label="Log out"
-            onPress={() => router.replace('/')}
+            onPress={handleLogout}
           />
         </ScrollView>
 
@@ -188,24 +161,7 @@ export default function Profile(): JSX.Element {
           >
             <FontAwesomeIcon icon={faUsers} size={20} color="#124A2A" />
           </Pressable>
-         <Pressable
-              onPress={() => router.push('/profile')}
-              accessibilityLabel="View profile"
-              style={styles.profileNavButton}
-          >
-        {profilePictureUrl ? (
-       <Image
-      source={{ uri: profilePictureUrl }}
-        style={styles.profileNavImage}
-        onError={() => {
-        console.error('Failed to load profile picture image.');
-        setProfilePictureUrl(null);
-        }}
-       />
-     ) : (
-        <FontAwesomeIcon icon={faUser} size={20} color="#124A2A" />
-          )}
-      </Pressable>
+          <ProfileNavButton />
         </View>
       </View>
     </SafeAreaView>

@@ -6,14 +6,18 @@ import {
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
 import { File } from "expo-file-system";
-import * as Location from "expo-location";
+import * as ExpoLocation from "expo-location";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import {
-  getDownloadURL,
+  collection,
+  doc,
+} from "firebase/firestore";
+import {
+  deleteObject,
   ref as storageRef,
   uploadBytes,
 } from "firebase/storage";
-import { JSX, useEffect, useState } from "react";
+import { JSX, useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   Image,
@@ -25,13 +29,20 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+
 import { ProfileNavButton } from "../components/ProfileNavButton";
 import {
   createReport,
   getApiErrorMessage,
+  type CreateReportInput,
   type WasteType,
 } from "../services/api";
-import { auth, storage } from "../services/firebase";
+import { auth, db, storage } from "../services/firebase";
+import LocationMap from "./LocationMap";
+import type {
+  LocationCoordinate,
+  LocationMapHandle,
+} from "./LocationMap.types";
 
 type Coordinates = {
   latitude: number;
@@ -41,22 +52,23 @@ type Coordinates = {
 export default function LocationScreen(): JSX.Element {
   const router = useRouter();
 
-  // Receive the captured media from ReportDumping.tsx.
-  const { photoUri, photoUris, videoUri } = useLocalSearchParams<{
+  // Receive photos and video from ReportDumping.tsx.
+  const params = useLocalSearchParams<{
     photoUri?: string | string[];
     photoUris?: string | string[];
     videoUri?: string | string[];
   }>();
 
-  // Support multiple photos and older single-photo reports.
+  // Support both the newer multiple-photo parameter and the older
+  // single-photo parameter.
   const capturedPhotoUris: string[] = (() => {
-    const rawPhotos = Array.isArray(photoUris)
-      ? photoUris[0]
-      : photoUris;
+    const rawPhotos = Array.isArray(params.photoUris)
+      ? params.photoUris[0]
+      : params.photoUris;
 
     if (rawPhotos) {
       try {
-        const parsed = JSON.parse(rawPhotos);
+        const parsed: unknown = JSON.parse(rawPhotos);
 
         if (Array.isArray(parsed)) {
           return [
@@ -69,125 +81,169 @@ export default function LocationScreen(): JSX.Element {
           ];
         }
       } catch {
-        // Use the older single-photo parameter if parsing fails.
+        // Fall back to the single-photo parameter.
       }
     }
 
-    const oldPhoto = Array.isArray(photoUri)
-      ? photoUri[0]
-      : photoUri;
+    const oldPhoto = Array.isArray(params.photoUri)
+      ? params.photoUri[0]
+      : params.photoUri;
 
     return oldPhoto ? [oldPhoto] : [];
   })();
 
-  const capturedVideoUri = Array.isArray(videoUri)
-    ? videoUri[0]
-    : videoUri;
+  const capturedVideoUri = Array.isArray(params.videoUri)
+    ? params.videoUri[0]
+    : params.videoUri;
 
-  const user = auth.currentUser;
+  const mapRef = useRef<LocationMapHandle | null>(null);
+  const hasManuallySelectedLocation = useRef(false);
+  const hasEditedSiteName = useRef(false);
 
-  // FORM STATE
   const [wasteType, setWasteType] =
     useState<WasteType>("Illegal Dumping");
-
+  const [siteName, setSiteName] = useState("");
   const [description, setDescription] = useState("");
-  const [isSubmitting, setIsSubmitting] = useState(false);
-
-  // GPS STATE
   const [coordinates, setCoordinates] =
     useState<Coordinates | null>(null);
 
-  const [isGettingLocation, setIsGettingLocation] =
-    useState(true);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isGettingLocation, setIsGettingLocation] = useState(false);
+  const [hasLocationPermission, setHasLocationPermission] =
+    useState(false);
+  const [locationError, setLocationError] = useState<string | null>(null);
 
-  const [locationError, setLocationError] = useState("");
+  // Get the device's current location.
+  const getCurrentLocation = useCallback(async () => {
+    setIsGettingLocation(true);
+    setLocationError(null);
+    hasManuallySelectedLocation.current = false;
 
-  // GET DEVICE GPS LOCATION
-  const getDeviceLocation = async () => {
     try {
-      setIsGettingLocation(true);
-      setLocationError("");
-
       const permission =
-        await Location.requestForegroundPermissionsAsync();
+        await ExpoLocation.requestForegroundPermissionsAsync();
 
       if (permission.status !== "granted") {
-        setCoordinates(null);
-
-        setLocationError(
-          "Location permission denied. Please allow location access.",
+        setHasLocationPermission(false);
+        throw new Error(
+          "Location permission is required to submit a report.",
         );
-
-        return;
       }
 
-      const currentPosition =
-        await Location.getCurrentPositionAsync({
-          accuracy: Location.Accuracy.Balanced,
-        });
+      setHasLocationPermission(true);
 
-      setCoordinates({
-        latitude: currentPosition.coords.latitude,
-        longitude: currentPosition.coords.longitude,
+      const position = await ExpoLocation.getCurrentPositionAsync({
+        accuracy: ExpoLocation.Accuracy.Balanced,
       });
+
+      if (!hasManuallySelectedLocation.current) {
+        const nextCoordinates = {
+          latitude: position.coords.latitude,
+          longitude: position.coords.longitude,
+        };
+
+        setCoordinates(nextCoordinates);
+
+        mapRef.current?.moveToCoordinate(
+          nextCoordinates.latitude,
+          nextCoordinates.longitude,
+        );
+      }
     } catch (error) {
-      console.error("Error retrieving GPS location:", error);
-
       setCoordinates(null);
-
       setLocationError(
-        "Could not retrieve your location. Please try again.",
+        error instanceof Error
+          ? error.message
+          : "Could not retrieve your current location.",
       );
     } finally {
       setIsGettingLocation(false);
     }
-  };
-
-  // GET LOCATION WHEN SCREEN OPENS
-  useEffect(() => {
-    getDeviceLocation();
   }, []);
 
-  // UPLOAD A PHOTO OR VIDEO TO FIREBASE STORAGE
-  // UPLOAD A PHOTO OR VIDEO TO FIREBASE STORAGE
-const uploadReportMedia = async (
-  uri: string,
-  mediaType: "image" | "video",
-  index: number,
-): Promise<string> => {
-  if (!user) {
-    throw new Error("You must be signed in to upload a report.");
-  }
+  // Get GPS location when the screen opens.
+  useEffect(() => {
+    void getCurrentLocation();
+  }, [getCurrentLocation]);
 
-  // Read the captured media directly from the device.
-  const file = new File(uri);
-  const mediaBytes = await file.bytes();
+  // Suggest a site name using the selected map location.
+  // Do not overwrite a name entered manually by the user.
+  useEffect(() => {
+    if (!coordinates || hasEditedSiteName.current) return;
 
-  if (mediaBytes.length === 0) {
-    throw new Error("The captured media file is empty.");
-  }
+    let isActive = true;
 
-  const timestamp = Date.now();
+    const timer = setTimeout(() => {
+      ExpoLocation.reverseGeocodeAsync(coordinates)
+        .then(([place]) => {
+          if (!isActive || hasEditedSiteName.current || !place) return;
 
-  const extension = mediaType === "image" ? "jpg" : "mp4";
+          const suggestion =
+            place.street ??
+            place.name ??
+            place.district ??
+            place.city ??
+            "";
 
-  const contentType =
-    mediaType === "image" ? "image/jpeg" : "video/mp4";
+          setSiteName(suggestion.slice(0, 100));
+        })
+        .catch((error) => {
+          console.warn("Could not suggest a site name.", error);
+        });
+    }, 600);
 
-  const filePath =
-    `reports/${user.uid}/${timestamp}-${mediaType}-${index}.${extension}`;
+    return () => {
+      isActive = false;
+      clearTimeout(timer);
+    };
+  }, [coordinates]);
 
-  const fileReference = storageRef(storage, filePath);
+  // Handle a location selected manually on the map.
+  const selectMapLocation = (coordinate: LocationCoordinate) => {
+    hasManuallySelectedLocation.current = true;
+    setCoordinates(coordinate);
+    setLocationError(null);
+  };
 
-  // Upload the file bytes to Firebase Storage.
-  await uploadBytes(fileReference, mediaBytes, {
-    contentType,
-  });
+  // Upload one photo or video to its report-specific Storage path.
+  const uploadReportMedia = async (
+    uri: string,
+    reportId: string,
+    mediaType: "image" | "video",
+    index: number,
+  ) => {
+    const user = auth.currentUser;
 
-  return await getDownloadURL(fileReference);
-};
+    if (!user) {
+      throw new Error("You must be signed in to upload a report.");
+    }
 
-  // SUBMIT REPORT
+    const file = new File(uri);
+const mediaBytes = new Uint8Array(await file.arrayBuffer());
+
+if (mediaBytes.length === 0) {
+  throw new Error("The captured media file is empty.");
+}
+
+    const extension = mediaType === "image" ? "jpg" : "mp4";
+    const contentType =
+      mediaType === "image" ? "image/jpeg" : "video/mp4";
+
+    const filePath =
+      mediaType === "image"
+        ? `reports/${user.uid}/${reportId}/image-${index}.jpg`
+        : `reports/${user.uid}/${reportId}/video.mp4`;
+
+    const fileReference = storageRef(storage, filePath);
+
+    await uploadBytes(fileReference, mediaBytes, {
+      contentType,
+    });
+
+    return fileReference;
+  };
+
+  // Submit the report.
   const submitReport = async () => {
     const reportDescription = description.trim();
 
@@ -199,7 +255,6 @@ const uploadReportMedia = async (
       return;
     }
 
-    // Require at least one photo or video.
     if (
       capturedPhotoUris.length === 0 &&
       !capturedVideoUri
@@ -211,78 +266,116 @@ const uploadReportMedia = async (
       return;
     }
 
-    if (!user) {
+    if (!auth.currentUser) {
       Alert.alert(
         "Sign in required",
-        "Please sign in before submitting a report.",
+        "Please sign in before submitting your report.",
       );
       return;
     }
 
     if (isSubmitting) return;
 
-    // Check GPS coordinates.
-    const reportCoordinates = coordinates;
-
-    if (!reportCoordinates) {
-      await getDeviceLocation();
-
+    if (!coordinates) {
       Alert.alert(
         "Location required",
-        "Please check that your GPS is enabled and try submitting again.",
+        "Please retrieve your GPS location or select the dumping site on the map.",
       );
+
+      if (!isGettingLocation) {
+        void getCurrentLocation();
+      }
 
       return;
     }
 
     setIsSubmitting(true);
 
+    // Keep track of uploaded files so they can be deleted if submission fails.
+    const uploadedFiles: ReturnType<typeof storageRef>[] = [];
+
     try {
-      // STEP 1: UPLOAD ALL PHOTOS.
-      const imageUrls = await Promise.all(
+      // Generate one report ID for all its uploaded media.
+      const reportId = doc(collection(db, "reports")).id;
+
+      // Upload all photos.
+      const imageReferences = await Promise.all(
         capturedPhotoUris.map((uri, index) =>
-          uploadReportMedia(uri, "image", index),
+          uploadReportMedia(uri, reportId, "image", index),
         ),
       );
 
-      // STEP 2: UPLOAD VIDEO IF ONE WAS RECORDED.
-      let uploadedVideoUrl: string | null = null;
+      uploadedFiles.push(...imageReferences);
 
+      // Upload the video if one was recorded.
       if (capturedVideoUri) {
-        uploadedVideoUrl = await uploadReportMedia(
+        const videoReference = await uploadReportMedia(
           capturedVideoUri,
+          reportId,
           "video",
           0,
         );
+
+        uploadedFiles.push(videoReference);
       }
-      console.log("IMAGE URLS BEING SENT TO BACKEND:", imageUrls);
-      console.log("NUMBER OF IMAGE URLS:", imageUrls.length);
-      // STEP 3: SAVE THE REPORT THROUGH THE BACKEND API.
-      await createReport({
+
+      // Send the report information to the backend.
+      // The backend uses reportId, imageCount and hasVideo to verify
+      // the uploaded files in Firebase Storage.
+      const reportInput = {
+        reportId,
         description: reportDescription,
         wasteType,
-        latitude: reportCoordinates.latitude,
-        longitude: reportCoordinates.longitude,
+        latitude: coordinates.latitude,
+        longitude: coordinates.longitude,
+        siteName: siteName.trim(),
+        imageCount: capturedPhotoUris.length,
+        hasVideo: Boolean(capturedVideoUri),
+      } as CreateReportInput;
 
-        // Keep the first photo for older app versions.
-        imageUrl: imageUrls[0],
-        imageUrls,
-        videoUrl: uploadedVideoUrl,
-      });
+      const report = await createReport(reportInput);
 
-      // STEP 4: CONFIRM SUCCESS.
       Alert.alert(
-        "Report submitted",
-        "Your dumping-site report has been saved for review.",
+        "Site reported",
+        "Your site has been listed on Sites, and a cleanup campaign has been opened for pledges.",
         [
           {
-            text: "OK",
+            text: "See sites",
             onPress: () => router.replace("/sites"),
+          },
+          {
+            text: "View campaign",
+            onPress: () => {
+              if (report.campaignId) {
+                router.replace({
+                  pathname: "/previewcampaign",
+                  params: {
+                    campaignId: report.campaignId,
+                  },
+                });
+              } else {
+                router.replace("/home");
+              }
+            },
           },
         ],
       );
     } catch (error) {
       console.error("Error submitting report:", error);
+
+      // Remove uploaded files if the backend did not accept the report.
+      await Promise.all(
+        uploadedFiles.map(async (fileReference) => {
+          try {
+            await deleteObject(fileReference);
+          } catch (cleanupError) {
+            console.warn(
+              "Could not remove an uploaded report file:",
+              cleanupError,
+            );
+          }
+        }),
+      );
 
       Alert.alert(
         "Report not submitted",
@@ -321,55 +414,90 @@ const uploadReportMedia = async (
             </Text>
           </View>
 
-          {/* LOCATION */}
-          <Text style={styles.sectionTitle}>
-            Location (GPS)
-          </Text>
+          {/* LOCATION MAP */}
+          <Text style={styles.sectionTitle}>Location (GPS)</Text>
 
           <View style={styles.mapBox}>
-            <Text style={styles.mapIcon}>⌖</Text>
+            <LocationMap
+              ref={mapRef}
+              coordinates={coordinates}
+              fallbackText={
+                coordinates
+                  ? `${coordinates.latitude.toFixed(6)}, ${coordinates.longitude.toFixed(6)}`
+                  : locationError ??
+                    "Use your device location to set the report location."
+              }
+              hasLocationPermission={hasLocationPermission}
+              onSelectLocation={selectMapLocation}
+            />
 
-            <Text style={styles.mapText}>
-              {isGettingLocation
-                ? "Getting your location..."
-                : coordinates
-                  ? "Location captured"
-                  : "Location unavailable"}
-            </Text>
-
-            {coordinates ? (
-              <>
-                <Text style={styles.mapSubText}>
-                  Latitude: {coordinates.latitude.toFixed(6)}
-                </Text>
-
-                <Text style={styles.mapSubText}>
-                  Longitude: {coordinates.longitude.toFixed(6)}
-                </Text>
-              </>
-            ) : (
-              <Text style={styles.mapSubText}>
-                {locationError || "Waiting for GPS location"}
+            <View
+              pointerEvents="none"
+              style={styles.mapInstruction}
+            >
+              <Text style={styles.mapInstructionText}>
+                {coordinates
+                  ? "Tap the map or drag the pin to adjust the location"
+                  : isGettingLocation
+                    ? "Finding your location..."
+                    : "Tap the map to select the dumping site"}
               </Text>
-            )}
+            </View>
+
+            <View style={styles.coordinatesCard}>
+              <Text style={styles.mapText}>
+                {coordinates
+                  ? "Report location"
+                  : isGettingLocation
+                    ? "Getting location..."
+                    : "Location needed"}
+              </Text>
+
+              <Text style={styles.mapSubText}>
+                {coordinates
+                  ? `${coordinates.latitude.toFixed(6)}, ${coordinates.longitude.toFixed(6)}`
+                  : locationError ?? "Your GPS location is required."}
+              </Text>
+            </View>
 
             <Pressable
-              onPress={getDeviceLocation}
-              disabled={isGettingLocation}
               style={styles.locationButton}
+              onPress={() => void getCurrentLocation()}
+              disabled={isGettingLocation}
+              accessibilityRole="button"
             >
               <Text style={styles.locationButtonText}>
                 {isGettingLocation
                   ? "Getting location..."
-                  : "Refresh location"}
+                  : coordinates
+                    ? "Refresh GPS location"
+                    : "Get my location"}
               </Text>
             </Pressable>
           </View>
 
-          {/* DESCRIPTION */}
-          <Text style={styles.sectionTitle}>
-            Description
+          {/* SITE NAME */}
+          <Text style={styles.sectionTitle}>Site name</Text>
+
+          <TextInput
+            value={siteName}
+            onChangeText={(text) => {
+              hasEditedSiteName.current = true;
+              setSiteName(text);
+            }}
+            style={styles.siteNameInput}
+            placeholder="Street or landmark, e.g. Musgrave Road"
+            placeholderTextColor="#7A817C"
+            maxLength={100}
+            accessibilityLabel="Site name"
+          />
+
+          <Text style={styles.fieldHint}>
+            Shown on the Sites list. Suggested from the map location.
           </Text>
+
+          {/* DESCRIPTION */}
+          <Text style={styles.sectionTitle}>Description</Text>
 
           <TextInput
             value={description}
@@ -382,16 +510,13 @@ const uploadReportMedia = async (
           />
 
           {/* WASTE TYPE */}
-          <Text style={styles.sectionTitle}>
-            Waste Type
-          </Text>
+          <Text style={styles.sectionTitle}>Waste Type</Text>
 
           <View style={styles.wasteTypeContainer}>
             <Pressable
               style={[
                 styles.wasteOption,
-                wasteType === "Household" &&
-                  styles.selectedWaste,
+                wasteType === "Household" && styles.selectedWaste,
               ]}
               onPress={() => setWasteType("Household")}
             >
@@ -477,10 +602,9 @@ const uploadReportMedia = async (
             </Text>
           </Pressable>
 
-          {/* NOTIFICATION */}
           <Text style={styles.notificationText}>
-            You'll be notified as your report is reviewed and
-            cleanup campaigns are created.
+            Your site will appear on Sites, and a cleanup campaign will
+            be opened on Home so neighbours can pledge.
           </Text>
         </ScrollView>
 
@@ -595,19 +719,37 @@ const styles = StyleSheet.create({
 
   mapBox: {
     width: "100%",
-    minHeight: 240,
+    height: 300,
     backgroundColor: "#E5E5E5",
     borderRadius: 10,
-    alignItems: "center",
-    justifyContent: "center",
+    overflow: "hidden",
     marginBottom: 24,
-    padding: 12,
   },
 
-  mapIcon: {
-    color: "#1F7A3F",
-    fontSize: 46,
-    marginBottom: 6,
+  mapInstruction: {
+    position: "absolute",
+    top: 10,
+    alignSelf: "center",
+    backgroundColor: "#FFFFFFE8",
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 16,
+  },
+
+  mapInstructionText: {
+    color: "#17201A",
+    fontSize: 11,
+    fontWeight: "600",
+  },
+
+  coordinatesCard: {
+    position: "absolute",
+    left: 10,
+    right: 10,
+    bottom: 56,
+    backgroundColor: "#FFFFFFE8",
+    borderRadius: 8,
+    padding: 9,
   },
 
   mapText: {
@@ -621,20 +763,40 @@ const styles = StyleSheet.create({
     fontSize: 11,
     marginTop: 4,
     textAlign: "center",
+    paddingHorizontal: 12,
   },
 
   locationButton: {
-    marginTop: 12,
-    paddingVertical: 9,
-    paddingHorizontal: 16,
+    position: "absolute",
+    right: 10,
+    bottom: 10,
     backgroundColor: "#1F7A3F",
-    borderRadius: 7,
+    borderRadius: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
   },
 
   locationButtonText: {
     color: "#FFFFFF",
     fontSize: 11,
-    fontWeight: "700",
+    fontWeight: "600",
+  },
+
+  siteNameInput: {
+    width: "100%",
+    height: 46,
+    backgroundColor: "#E5E5E5",
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    color: "#17201A",
+    fontSize: 12,
+  },
+
+  fieldHint: {
+    color: "#68706A",
+    fontSize: 10,
+    marginTop: 6,
+    marginBottom: 20,
   },
 
   descriptionBox: {

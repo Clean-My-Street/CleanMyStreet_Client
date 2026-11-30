@@ -1,5 +1,6 @@
 import {
 	faBookmark,
+	faBuildingColumns,
 	faCheck,
 	faCreditCard,
 	faHeart,
@@ -7,13 +8,12 @@ import {
 	faLeaf,
 	faNewspaper,
 	faShieldHalved,
-	faUser,
 	faUsers,
 	faXmark
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
 import { useRouter } from "expo-router";
-import { JSX, useState } from "react";
+import { JSX, useEffect, useState } from "react";
 import {
 	Alert,
 	Image,
@@ -25,6 +25,33 @@ import {
 	View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { ProfileNavButton } from "../components/ProfileNavButton";
+import { useSavedItems } from "../hooks/useSavedItems";
+import {
+  areLocalNotificationsSupported,
+  disableCleanupReminders,
+  enableCleanupReminders,
+  requestNotificationPermission,
+} from "../services/localNotificationService";
+import {
+  subscribeUserActivity,
+  type UserActivity,
+} from "../services/activityService";
+import { auth } from "../services/firebase";
+import {
+  paymentStatusLabel,
+  subscribeRecentPayments,
+  type Payment,
+} from "../services/paymentService";
+import { formatRelativeTime } from "../utils/formatRelativeTime";
+import type { SavedItem } from "../services/savedItemsService";
+import {
+  DEFAULT_USER_PREFERENCES,
+  saveUserPreference,
+  subscribeUserPreferences,
+  type UserPreferenceKey,
+  type UserPreferences,
+} from "../services/userPreferencesService";
 
 export type ProfileOption =
   | "activity"
@@ -49,19 +76,80 @@ export default function ProfileOptionPage({
   option,
 }: ProfileOptionPageProps): JSX.Element {
   const router = useRouter();
-  const [savedItems, setSavedItems] = useState(["musgrave", "campaign"]);
-  const [defaultPayment, setDefaultPayment] = useState("card");
-  const [preferences, setPreferences] = useState({
-    pushNotifications: true,
-    cleanupReminders: true,
-    locationServices: false,
-    publicProfile: true,
-    activitySharing: false,
-    twoStepVerification: false,
-  });
+  const userId = auth.currentUser?.uid;
+  const savedItemsState = useSavedItems();
+  const [preferences, setPreferences] = useState<UserPreferences>(
+    DEFAULT_USER_PREFERENCES,
+  );
+  const [isLoadingPreferences, setIsLoadingPreferences] = useState(true);
+  const [preferencesError, setPreferencesError] = useState<string | null>(null);
+  const [savingPreference, setSavingPreference] =
+    useState<UserPreferenceKey | null>(null);
+  const [preferencesRetry, setPreferencesRetry] = useState(0);
 
-  const updatePreference = (key: keyof typeof preferences, value: boolean) => {
+  useEffect(() => {
+    if (!userId) {
+      setIsLoadingPreferences(false);
+      setPreferencesError("Sign in to load and save your preferences.");
+      return;
+    }
+
+    setIsLoadingPreferences(true);
+    setPreferencesError(null);
+    return subscribeUserPreferences(
+      userId,
+      (nextPreferences) => {
+        setPreferences(nextPreferences);
+        setIsLoadingPreferences(false);
+      },
+      (error) => {
+        setPreferencesError(error.message);
+        setIsLoadingPreferences(false);
+      },
+    );
+  }, [preferencesRetry, userId]);
+
+  const updatePreference = async (
+    key: UserPreferenceKey,
+    value: boolean,
+  ): Promise<void> => {
+    if (!userId || savingPreference) return;
+    const previousPreferences = preferences;
     setPreferences((current) => ({ ...current, [key]: value }));
+    setSavingPreference(key);
+    try {
+      const needsPermission =
+        key === "activityAlerts" || key === "cleanupReminders";
+      if (needsPermission && value) {
+        const isEnabled =
+          key === "cleanupReminders"
+            ? await enableCleanupReminders()
+            : await requestNotificationPermission();
+        if (!isEnabled) {
+          setPreferences(previousPreferences);
+          Alert.alert(
+            "Notifications unavailable",
+            areLocalNotificationsSupported()
+              ? "Allow notifications for CleanMyStreet in your device settings to turn this on."
+              : "Notifications aren't available in this version of the app. Use the installed CleanMyStreet app (a development or store build).",
+          );
+          return;
+        }
+      } else if (key === "cleanupReminders") {
+        await disableCleanupReminders();
+      }
+      await saveUserPreference(userId, key, value);
+    } catch (error) {
+      setPreferences(previousPreferences);
+      Alert.alert(
+        "Preference not saved",
+        error instanceof Error
+          ? error.message
+          : "Please check your connection and try again.",
+      );
+    } finally {
+      setSavingPreference(null);
+    }
   };
 
   return (
@@ -87,33 +175,39 @@ export default function ProfileOptionPage({
           contentContainerStyle={styles.content}
           showsVerticalScrollIndicator={false}
         >
-          {option === "activity" && <ActivityContent />}
+          {option === "activity" && <ActivityContent userId={userId} />}
           {option === "saved" && (
             <SavedContent
-              items={savedItems}
-              removeItem={(id) =>
-                setSavedItems((current) =>
-                  current.filter((item) => item !== id),
-                )
+              items={savedItemsState.items}
+              isLoading={savedItemsState.isLoading}
+              error={savedItemsState.error}
+              retry={savedItemsState.retry}
+              removeItem={(item) =>
+                void savedItemsState.toggleSavedItem(item)
               }
             />
           )}
           {option === "payments" && (
-            <PaymentContent
-              selected={defaultPayment}
-              select={setDefaultPayment}
-            />
+            <PaymentContent userId={userId} />
           )}
           {option === "settings" && (
             <SettingsContent
               preferences={preferences}
               updatePreference={updatePreference}
+              disabled={isLoadingPreferences || savingPreference !== null}
+              loading={isLoadingPreferences}
+              error={preferencesError}
+              retry={() => setPreferencesRetry((count) => count + 1)}
             />
           )}
           {option === "privacy" && (
             <PrivacyContent
               preferences={preferences}
               updatePreference={updatePreference}
+              disabled={isLoadingPreferences || savingPreference !== null}
+              loading={isLoadingPreferences}
+              error={preferencesError}
+              retry={() => setPreferencesRetry((count) => count + 1)}
             />
           )}
         </ScrollView>
@@ -124,48 +218,95 @@ export default function ProfileOptionPage({
   );
 }
 
-function ActivityContent(): JSX.Element {
+function ActivityContent({ userId }: { userId?: string }): JSX.Element {
+  const [activity, setActivity] = useState<UserActivity | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
+
+  useEffect(() => {
+    if (!userId) {
+      setError("Sign in to see your activity.");
+      return;
+    }
+    setActivity(null);
+    setError(null);
+    return subscribeUserActivity(userId, setActivity, (loadError) =>
+      setError(loadError.message),
+    );
+  }, [retryCount, userId]);
+
   return (
     <>
       <IntroCard
         icon={faLeaf}
         title="Your community impact"
-        text="A record of the cleanups and campaigns you’ve taken part in."
+        text="A record of the sites you’ve reported, your pledges and your posts."
       />
       <View style={styles.statsRow}>
-        <StatCard value="8" label="Reports made" />
-        <StatCard value="5" label="Cleanups joined" />
-        <StatCard value="R750" label="Contributed" />
+        <StatCard
+          value={activity ? String(activity.reportCount) : "–"}
+          label="Sites reported"
+        />
+        <StatCard
+          value={
+            activity ? `R${activity.pledgeTotal.toLocaleString("en-ZA")}` : "–"
+          }
+          label="Pledged"
+        />
+        <StatCard
+          value={activity ? String(activity.postCount) : "–"}
+          label="Posts shared"
+        />
       </View>
       <Text style={styles.sectionTitle}>Recent activity</Text>
-      <ActivityRow
-        title="Reported illegal dumping"
-        detail="Musgrave Road · Report reviewed"
-        date="Today"
-        status="Reviewed"
-      />
-      <ActivityRow
-        title="Joined a community cleanup"
-        detail="Sydenham Road · Cleanup completed"
-        date="12 Aug"
-        status="Completed"
-      />
-      <ActivityRow
-        title="Contributed to a campaign"
-        detail="Musgrave Rd Cleanup · R250"
-        date="8 Aug"
-        status="Complete"
-      />
+      {!activity && !error && (
+        <Text style={styles.helperText}>Loading your activity...</Text>
+      )}
+      {error && (
+        <View style={styles.emptyState}>
+          <Text style={styles.emptyTitle}>Could not load your activity</Text>
+          <Text style={styles.emptyText}>{error}</Text>
+          {userId && (
+            <Pressable
+              onPress={() => setRetryCount((count) => count + 1)}
+              style={styles.retryButton}
+            >
+              <Text style={styles.outlineButtonText}>Try again</Text>
+            </Pressable>
+          )}
+        </View>
+      )}
+      {activity?.items.map((item) => (
+        <ActivityRow
+          key={item.id}
+          title={item.title}
+          detail={item.detail}
+          date={formatRelativeTime(item.date)}
+          status={item.status}
+        />
+      ))}
+      {activity && activity.items.length === 0 && (
+        <EmptyState
+          title="No activity yet"
+          text="Report a dumping site, pledge to a campaign or post in Community and it will show up here."
+        />
+      )}
     </>
   );
 }
 
 function SavedContent({
   items,
+  isLoading,
+  error,
+  retry,
   removeItem,
 }: {
-  items: string[];
-  removeItem: (id: string) => void;
+  items: SavedItem[];
+  isLoading: boolean;
+  error: string | null;
+  retry: () => void;
+  removeItem: (item: SavedItem) => void;
 }): JSX.Element {
   return (
     <>
@@ -175,23 +316,30 @@ function SavedContent({
         text="Keep useful cleanup sites and campaigns close at hand."
       />
       <Text style={styles.sectionTitle}>Saved for later</Text>
-      {items.includes("musgrave") && (
-        <SavedCard
-          title="Musgrave Road dumping site"
-          detail="0.8 km away · Reported recently"
-          tag="Cleanup site"
-          remove={() => removeItem("musgrave")}
-        />
+      {isLoading && (
+        <Text style={styles.helperText}>Loading your saved items...</Text>
       )}
-      {items.includes("campaign") && (
-        <SavedCard
-          title="Musgrave Rd Cleanup"
-          detail="Community campaign · 65% funded"
-          tag="Campaign"
-          remove={() => removeItem("campaign")}
-        />
+      {!isLoading && error && (
+        <View style={styles.emptyState}>
+          <Text style={styles.emptyTitle}>Could not load saved items</Text>
+          <Text style={styles.emptyText}>{error}</Text>
+          <Pressable onPress={retry} style={styles.retryButton}>
+            <Text style={styles.outlineButtonText}>Try again</Text>
+          </Pressable>
+        </View>
       )}
-      {items.length === 0 && (
+      {!isLoading &&
+        !error &&
+        items.map((item) => (
+          <SavedCard
+            key={item.id}
+            title={item.title}
+            detail={item.detail}
+            tag={item.type === "site" ? "Cleanup site" : "Campaign"}
+            remove={() => removeItem(item)}
+          />
+        ))}
+      {!isLoading && !error && items.length === 0 && (
         <EmptyState
           title="Nothing saved yet"
           text="Save a cleanup site or campaign and it will appear here."
@@ -201,61 +349,164 @@ function SavedContent({
   );
 }
 
-function PaymentContent({
-  selected,
-  select,
-}: {
-  selected: string;
-  select: (id: string) => void;
-}): JSX.Element {
+function PaymentContent({ userId }: { userId?: string }): JSX.Element {
+  const router = useRouter();
+  const [payments, setPayments] = useState<Payment[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
+
+  useEffect(() => {
+    if (!userId) {
+      setError("Sign in to see your payments.");
+      return;
+    }
+    setPayments(null);
+    setError(null);
+    return subscribeRecentPayments(userId, setPayments, (loadError) =>
+      setError(loadError.message),
+    );
+  }, [retryCount, userId]);
+
   return (
     <>
       <IntroCard
         icon={faCreditCard}
         title="Payment methods"
-        text="Choose a preferred method for supporting community campaigns."
+        text="Support community campaigns by paying straight from your bank with Ozow."
       />
-      <Text style={styles.sectionTitle}>Your methods</Text>
+      <Text style={styles.sectionTitle}>Available method</Text>
       <PaymentCard
-        title="Visa ending in 4242"
-        detail="Expires 08/28"
-        selected={selected === "card"}
-        onPress={() => select("card")}
+        icon={faBuildingColumns}
+        title="Ozow instant EFT"
+        detail="Pay from your bank app. No card or sign-up needed."
+        badge="Default"
+        selected
+        onPress={() => undefined}
       />
-      <PaymentCard
-        title="Bank account ending in 1024"
-        detail="South African bank account"
-        selected={selected === "bank"}
-        onPress={() => select("bank")}
-      />
-      <Pressable
-        style={styles.outlineButton}
-        onPress={() =>
-          Alert.alert(
-            "Payment methods",
-            "Secure payment setup will be available when payments are connected to your account.",
-          )
-        }
-        accessibilityRole="button"
-      >
-        <Text style={styles.outlineButtonText}>＋ Add payment method</Text>
-      </Pressable>
+      <Text style={styles.helperTextLeft}>
+        Works with Absa, Capitec, FNB, Nedbank, Standard Bank, Investec,
+        TymeBank, Discovery Bank and more.
+      </Text>
+
+      <Text style={styles.sectionTitle}>How it works</Text>
+      <View style={styles.stepsCard}>
+        {OZOW_STEPS.map((step, index) => (
+          <View key={step.title} style={styles.stepRow}>
+            <View style={styles.stepNumber}>
+              <Text style={styles.stepNumberText}>{index + 1}</Text>
+            </View>
+            <View style={styles.listCopy}>
+              <Text style={styles.cardTitle}>{step.title}</Text>
+              <Text style={styles.cardDetail}>{step.detail}</Text>
+            </View>
+          </View>
+        ))}
+      </View>
+
+      <Text style={styles.sectionTitle}>Recent payments</Text>
+      {error ? (
+        <View style={styles.preferenceError}>
+          <Text style={styles.cardDetail}>{error}</Text>
+          {userId && (
+            <Pressable
+              onPress={() => setRetryCount((count) => count + 1)}
+              accessibilityRole="button"
+            >
+              <Text style={styles.outlineButtonText}>Try again</Text>
+            </Pressable>
+          )}
+        </View>
+      ) : payments === null ? (
+        <Text style={styles.helperTextLeft}>Loading payments…</Text>
+      ) : payments.length === 0 ? (
+        <Text style={styles.helperTextLeft}>
+          No payments yet. Payments you make with Ozow will appear here.
+        </Text>
+      ) : (
+        payments.map((payment) => (
+          <Pressable
+            key={payment.id}
+            style={styles.listCard}
+            onPress={() =>
+              router.push({
+                pathname: "/paymentresult",
+                params: { paymentId: payment.id },
+              })
+            }
+            accessibilityRole="button"
+            accessibilityLabel={`R${payment.amount} to ${payment.campaignTitle}, ${paymentStatusLabel(payment.status)}`}
+          >
+            <View style={styles.activityIcon}>
+              <FontAwesomeIcon
+                icon={faBuildingColumns}
+                size={13}
+                color={colors.green}
+              />
+            </View>
+            <View style={styles.listCopy}>
+              <View style={styles.titleDateRow}>
+                <Text style={styles.cardTitle}>
+                  R{payment.amount.toLocaleString("en-ZA")} ·{" "}
+                  {payment.campaignTitle}
+                </Text>
+                <Text style={styles.dateText}>
+                  {payment.createdAt
+                    ? formatRelativeTime(payment.createdAt)
+                    : ""}
+                </Text>
+              </View>
+              <Text
+                style={[
+                  styles.statusText,
+                  (payment.status === "failed" ||
+                    payment.status === "cancelled") &&
+                    styles.statusTextMuted,
+                ]}
+              >
+                {paymentStatusLabel(payment.status)}
+                {payment.isTest ? " · Test" : ""}
+              </Text>
+            </View>
+          </Pressable>
+        ))
+      )}
       <Text style={styles.helperText}>
-        Your payment details are protected and are never shown in full.
+        Payments are processed securely by Ozow. CleanMyStreet never sees or
+        stores your bank login details.
       </Text>
     </>
   );
 }
 
+const OZOW_STEPS = [
+  {
+    title: "Choose an amount",
+    detail: "Open a campaign and pick how much to give.",
+  },
+  {
+    title: "Pay with Ozow",
+    detail: "Select your bank and approve the payment in your banking app.",
+  },
+  {
+    title: "Done",
+    detail: "Your contribution counts towards the campaign straight away.",
+  },
+];
+
 function SettingsContent({
   preferences,
   updatePreference,
+  disabled,
+  loading,
+  error,
+  retry,
 }: {
-  preferences: Record<string, boolean>;
-  updatePreference: (
-    key: "pushNotifications" | "cleanupReminders" | "locationServices",
-    value: boolean,
-  ) => void;
+  preferences: UserPreferences;
+  updatePreference: (key: UserPreferenceKey, value: boolean) => void;
+  disabled: boolean;
+  loading: boolean;
+  error: string | null;
+  retry: () => void;
 }): JSX.Element {
   return (
     <>
@@ -265,17 +516,28 @@ function SettingsContent({
         text="Manage how CleanMyStreet keeps you informed and supports your community work."
       />
       <Text style={styles.sectionTitle}>Notifications</Text>
+      {loading && <Text style={styles.helperText}>Loading preferences...</Text>}
+      {error && (
+        <View style={styles.preferenceError}>
+          <Text style={styles.preferenceDetail}>{error}</Text>
+          <Pressable onPress={retry} accessibilityRole="button">
+            <Text style={styles.outlineButtonText}>Try again</Text>
+          </Pressable>
+        </View>
+      )}
       <PreferenceRow
-        title="Push notifications"
-        detail="Updates about reports and campaigns"
-        value={preferences.pushNotifications}
-        onChange={(value) => updatePreference("pushNotifications", value)}
+        title="Report and campaign alerts"
+        detail="Notify me on this device when my reports or pledges are updated"
+        value={preferences.activityAlerts}
+        onChange={(value) => updatePreference("activityAlerts", value)}
+        disabled={disabled || Boolean(error)}
       />
       <PreferenceRow
         title="Cleanup reminders"
-        detail="Reminders for upcoming community events"
+        detail="A Saturday-morning reminder to check sites near you"
         value={preferences.cleanupReminders}
         onChange={(value) => updatePreference("cleanupReminders", value)}
+        disabled={disabled || Boolean(error)}
       />
       <Text style={styles.sectionTitle}>App preferences</Text>
       <PreferenceRow
@@ -283,6 +545,7 @@ function SettingsContent({
         detail="Use your location to show nearby cleanup sites"
         value={preferences.locationServices}
         onChange={(value) => updatePreference("locationServices", value)}
+        disabled={disabled || Boolean(error)}
       />
       <Pressable
         style={styles.preferenceRow}
@@ -304,12 +567,17 @@ function SettingsContent({
 function PrivacyContent({
   preferences,
   updatePreference,
+  disabled,
+  loading,
+  error,
+  retry,
 }: {
-  preferences: Record<string, boolean>;
-  updatePreference: (
-    key: "publicProfile" | "activitySharing" | "twoStepVerification",
-    value: boolean,
-  ) => void;
+  preferences: UserPreferences;
+  updatePreference: (key: UserPreferenceKey, value: boolean) => void;
+  disabled: boolean;
+  loading: boolean;
+  error: string | null;
+  retry: () => void;
 }): JSX.Element {
   return (
     <>
@@ -319,17 +587,28 @@ function PrivacyContent({
         text="Choose what you share and strengthen the security of your account."
       />
       <Text style={styles.sectionTitle}>Privacy</Text>
+      {loading && <Text style={styles.helperText}>Loading preferences...</Text>}
+      {error && (
+        <View style={styles.preferenceError}>
+          <Text style={styles.preferenceDetail}>{error}</Text>
+          <Pressable onPress={retry} accessibilityRole="button">
+            <Text style={styles.outlineButtonText}>Try again</Text>
+          </Pressable>
+        </View>
+      )}
       <PreferenceRow
         title="Public profile"
         detail="Allow community members to find your profile"
         value={preferences.publicProfile}
         onChange={(value) => updatePreference("publicProfile", value)}
+        disabled={disabled || Boolean(error)}
       />
       <PreferenceRow
         title="Share activity"
         detail="Show your cleanup activity on your profile"
         value={preferences.activitySharing}
         onChange={(value) => updatePreference("activitySharing", value)}
+        disabled={disabled || Boolean(error)}
       />
       <Text style={styles.sectionTitle}>Account security</Text>
       <PreferenceRow
@@ -337,6 +616,7 @@ function PrivacyContent({
         detail="Add an extra step when signing in"
         value={preferences.twoStepVerification}
         onChange={(value) => updatePreference("twoStepVerification", value)}
+        disabled={disabled || Boolean(error)}
       />
       <View style={styles.securityTip}>
         <View style={styles.securityIcon}>
@@ -454,13 +734,17 @@ function SavedCard({
 }
 
 function PaymentCard({
+  icon = faCreditCard,
   title,
   detail,
+  badge,
   selected,
   onPress,
 }: {
+  icon?: typeof faCreditCard;
   title: string;
   detail: string;
+  badge?: string;
   selected: boolean;
   onPress: () => void;
 }): JSX.Element {
@@ -473,10 +757,17 @@ function PaymentCard({
       accessibilityLabel={`${title}${selected ? ", default payment method" : ""}`}
     >
       <View style={styles.paymentIcon}>
-        <FontAwesomeIcon icon={faCreditCard} size={18} color={colors.green} />
+        <FontAwesomeIcon icon={icon} size={18} color={colors.green} />
       </View>
       <View style={styles.listCopy}>
-        <Text style={styles.cardTitle}>{title}</Text>
+        <View style={styles.paymentTitleRow}>
+          <Text style={styles.cardTitle}>{title}</Text>
+          {badge && (
+            <View style={styles.tag}>
+              <Text style={styles.tagText}>{badge}</Text>
+            </View>
+          )}
+        </View>
         <Text style={styles.cardDetail}>{detail}</Text>
       </View>
       <View style={[styles.radioOuter, selected && styles.radioOuterSelected]}>
@@ -491,11 +782,13 @@ function PreferenceRow({
   detail,
   value,
   onChange,
+  disabled,
 }: {
   title: string;
   detail: string;
   value: boolean;
   onChange: (value: boolean) => void;
+  disabled: boolean;
 }): JSX.Element {
   return (
     <View style={styles.preferenceRow}>
@@ -506,6 +799,7 @@ function PreferenceRow({
       <Switch
         value={value}
         onValueChange={onChange}
+        disabled={disabled}
         trackColor={{ false: "#D7DDD8", true: "#9BD8B1" }}
         thumbColor={value ? colors.green : "#FFFFFF"}
         accessibilityLabel={title}
@@ -563,13 +857,7 @@ function BottomNavigation(): JSX.Element {
       >
         <FontAwesomeIcon icon={faUsers} size={20} color={colors.green} />
       </Pressable>
-      <Pressable
-        onPress={() => router.push("/profile")}
-        accessibilityRole="button"
-        accessibilityLabel="View profile"
-      >
-        <FontAwesomeIcon icon={faUser} size={20} color={colors.green} />
-      </Pressable>
+      <ProfileNavButton iconColor={colors.green} />
     </View>
   );
 }
@@ -766,6 +1054,33 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  paymentTitleRow: { flexDirection: "row", alignItems: "center", gap: 7 },
+  helperTextLeft: {
+    color: colors.muted,
+    fontSize: 10,
+    lineHeight: 15,
+    marginBottom: 12,
+  },
+  stepsCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 12,
+    gap: 12,
+    marginBottom: 12,
+  },
+  stepRow: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
+  stepNumber: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: colors.paleGreen,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  stepNumberText: { color: colors.green, fontSize: 11, fontWeight: "800" },
+  statusTextMuted: { color: colors.muted },
   radioOuter: {
     width: 20,
     height: 20,
@@ -799,6 +1114,21 @@ const styles = StyleSheet.create({
     textAlign: "center",
     lineHeight: 15,
     marginTop: 12,
+  },
+  retryButton: {
+    marginTop: 12,
+    paddingHorizontal: 18,
+    paddingVertical: 9,
+    borderWidth: 1,
+    borderColor: colors.green,
+    borderRadius: 8,
+  },
+  preferenceError: {
+    backgroundColor: "#FFF4F2",
+    borderRadius: 8,
+    padding: 12,
+    marginBottom: 8,
+    gap: 8,
   },
   preferenceRow: {
     minHeight: 68,

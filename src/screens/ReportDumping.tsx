@@ -5,7 +5,11 @@ import {
   faUsers,
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
-import { CameraView, useCameraPermissions, useMicrophonePermissions } from "expo-camera";
+import {
+  CameraView,
+  useCameraPermissions,
+  useMicrophonePermissions,
+} from "expo-camera";
 import { useRouter } from "expo-router";
 import { JSX, useRef, useState } from "react";
 import {
@@ -23,11 +27,10 @@ import { ProfileNavButton } from "../components/ProfileNavButton";
 
 export default function ReportDumping(): JSX.Element {
   const router = useRouter();
- 
-  const [permission, requestPermission] = useCameraPermissions();
 
+  const [permission, requestPermission] = useCameraPermissions();
   const [microphonePermission, requestMicrophonePermission] =
-  useMicrophonePermissions();
+    useMicrophonePermissions();
 
   const cameraRef = useRef<CameraView | null>(null);
 
@@ -72,7 +75,10 @@ export default function ReportDumping(): JSX.Element {
     if (!cameraRef.current || !cameraReady || isTakingPhoto) return;
 
     if (photoUris.length >= 10) {
-      Alert.alert("Photo limit reached", "You can capture a maximum of 10 photos.");
+      Alert.alert(
+        "Photo limit reached",
+        "You can capture a maximum of 10 photos.",
+      );
       return;
     }
 
@@ -99,53 +105,53 @@ export default function ReportDumping(): JSX.Element {
   };
 
   // Start recording a video.
-const recordVideo = async () => {
-  if (!cameraRef.current || !cameraReady || isRecording) return;
+  const recordVideo = async () => {
+    if (!cameraRef.current || !cameraReady || isRecording) return;
 
-  if (videoUri) {
-    Alert.alert(
-      "Video already recorded",
-      "Remove the existing video before recording another one.",
-    );
-    return;
-  }
+    if (videoUri) {
+      Alert.alert(
+        "Video already recorded",
+        "Remove the existing video before recording another one.",
+      );
+      return;
+    }
 
-  try {
-    // Request microphone permission before recording.
-    if (!microphonePermission?.granted) {
-      const result = await requestMicrophonePermission();
+    try {
+      // Request microphone permission before recording.
+      if (!microphonePermission?.granted) {
+        const result = await requestMicrophonePermission();
 
-      if (!result.granted) {
-        Alert.alert(
-          "Microphone Permission Required",
-          "Please allow microphone access to record videos with sound.",
-        );
-        return;
+        if (!result.granted) {
+          Alert.alert(
+            "Microphone Permission Required",
+            "Please allow microphone access to record videos with sound.",
+          );
+          return;
+        }
       }
+
+      setIsRecording(true);
+
+      const video = await cameraRef.current.recordAsync({
+        maxDuration: 60,
+      });
+
+      if (video?.uri) {
+        setVideoUri(video.uri);
+      } else {
+        Alert.alert("Recording failed", "The camera did not return a video.");
+      }
+    } catch (error) {
+      Alert.alert(
+        "Video recording failed",
+        error instanceof Error ? error.message : "Please try again.",
+      );
+    } finally {
+      setIsRecording(false);
+      setCameraOpen(false);
+      setCameraReady(false);
     }
-
-    setIsRecording(true);
-
-    const video = await cameraRef.current.recordAsync({
-      maxDuration: 60,
-    });
-
-    if (video?.uri) {
-      setVideoUri(video.uri);
-    } else {
-      Alert.alert("Recording failed", "The camera did not return a video.");
-    }
-  } catch (error) {
-    Alert.alert(
-      "Video recording failed",
-      error instanceof Error ? error.message : "Please try again.",
-    );
-  } finally {
-    setIsRecording(false);
-    setCameraOpen(false);
-    setCameraReady(false);
-  }
-};
+  };
 
   // Stop recording.
   const stopRecording = () => {
@@ -262,7 +268,8 @@ const recordVideo = async () => {
                   <Pressable
                     style={[
                       styles.captureButton,
-                      (!cameraReady || isTakingPhoto) && styles.disabledButton,
+                      (!cameraReady || isTakingPhoto) &&
+                        styles.disabledButton,
                     ]}
                     onPress={takePhoto}
                     disabled={!cameraReady || isTakingPhoto}
@@ -275,7 +282,8 @@ const recordVideo = async () => {
                   <Pressable
                     style={[
                       styles.captureButton,
-                      (!cameraReady || isRecording) && styles.disabledButton,
+                      (!cameraReady || isRecording) &&
+                        styles.disabledButton,
                     ]}
                     onPress={isRecording ? stopRecording : recordVideo}
                     disabled={!cameraReady}
@@ -333,7 +341,9 @@ const recordVideo = async () => {
                             style={styles.removeButton}
                             onPress={() => removePhoto(uri)}
                           >
-                            <Text style={styles.removeButtonText}>Remove</Text>
+                            <Text style={styles.removeButtonText}>
+                              Remove
+                            </Text>
                           </Pressable>
                         </View>
                       ))}
@@ -364,8 +374,13 @@ const recordVideo = async () => {
               <Pressable
                 style={styles.mediaButton}
                 onPress={() => openCamera("picture")}
+                disabled={photoUris.length >= 10}
               >
-                <Text style={styles.mediaButtonText}>Take Photo</Text>
+                <Text style={styles.mediaButtonText}>
+                  {photoUris.length >= 10
+                    ? "Photo Limit Reached"
+                    : "Take Photo"}
+                </Text>
               </Pressable>
 
               <Pressable
@@ -411,6 +426,7 @@ const recordVideo = async () => {
             <FontAwesomeIcon icon={faNewspaper} size={20} color="#124A2A" />
           </Pressable>
 
+          {/* Already on the report screen, so this marks the current tab. */}
           <Pressable
             style={styles.addButton}
             disabled
@@ -684,7 +700,7 @@ const styles = StyleSheet.create({
   },
 
   bottomNav: {
-    minHeight: 51,
+    minHeight: 68,
     backgroundColor: "#FFFFFF",
     flexDirection: "row",
     alignItems: "center",
@@ -707,9 +723,5 @@ const styles = StyleSheet.create({
     fontSize: 28,
     fontWeight: "300",
     lineHeight: 30,
-  },
-
-  notificationTextUnused: {
-    color: "#68706A",
   },
 });

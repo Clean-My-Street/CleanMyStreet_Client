@@ -1,4 +1,4 @@
-import { faCamera, faComments, faEnvelope, faHome, faNewspaper, faPhone, faUser } from '@fortawesome/free-solid-svg-icons';
+import { faCamera, faComments, faEnvelope, faHome, faLocationDot, faNewspaper, faPhone, faUser } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-native-fontawesome';
 import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
@@ -9,6 +9,7 @@ import { useEffect, useState } from 'react';
 import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { auth, db, storage } from '../services/firebase';
+import { readLocalImage } from '../utils/readLocalImage';
 
 export default function EditProfile() {
   const router = useRouter();
@@ -112,6 +113,13 @@ export default function EditProfile() {
     setEmail('');
   }
 
+  // Load the user's home address.
+  if (profileData.homeAddress) {
+    setHomeAddress(profileData.homeAddress);
+  } else {
+    setHomeAddress('');
+  }
+
   // Load the saved profile picture URL.
   if (profileData.profilePictureUrl) {
     setProfileImage(profileData.profilePictureUrl);
@@ -136,6 +144,7 @@ export default function EditProfile() {
   // These fields have not been saved yet.
   setPhoneNumber('');
   setBio('');
+  setHomeAddress('');
   setProfileImage(null);
 }
       } catch (error) {
@@ -211,9 +220,9 @@ const handleSave = async () => {
     return;
   }
   if (!trimmedAddress) {
-  Alert.alert('Address required', 'Please enter your home address.');
-  return;
-}
+    Alert.alert("Address required", "Please enter your home address.");
+    return;
+  }
 
   setSaving(true);
 
@@ -245,13 +254,7 @@ if (selectedImageUri) {
   console.log('Uploading profile picture to Firebase Storage...');
 
   // Read the selected local image.
-  const response = await fetch(selectedImageUri);
-
-  if (!response.ok) {
-    throw new Error('Could not read the selected image.');
-  }
-
-  const imageBlob = await response.blob();
+  const imageBlob = await readLocalImage(selectedImageUri);
 
   // Use a consistent Storage path for this user's profile picture.
   const imageRef = ref(
@@ -277,8 +280,8 @@ await setDoc(
     uid: user.uid,
     fullName: trimmedName,
     email: trimmedEmail,
-    phoneNumber: phoneNumber.trim(),
     homeAddress: trimmedAddress,
+    phoneNumber: phoneNumber.trim(),
     bio: bio.trim(),
     profilePictureUrl,
     createdAt: existingData.createdAt ?? serverTimestamp(),
@@ -390,19 +393,12 @@ console.log('Profile details and picture URL saved to Firestore.');
               </View>
             </View>
             <View style={styles.fieldContainer}>
-  <Text style={styles.label}>Home Address</Text>
-  <View style={styles.inputContainer}>
-    <TextInput
-      style={styles.input}
-      value={homeAddress}
-      onChangeText={setHomeAddress}
-      placeholder="Enter your home address"
-      placeholderTextColor="#999999"
-      autoCapitalize="words"
-    />
-    <FontAwesomeIcon icon={faHome} size={16} color="#17201A" />
-  </View>
-</View>
+              <Text style={styles.label}>Home Address</Text>
+              <View style={styles.inputContainer}>
+                <TextInput style={styles.input} value={homeAddress} onChangeText={setHomeAddress} placeholder="Enter your home address" placeholderTextColor="#999999" autoCapitalize="words" autoComplete="street-address" textContentType="fullStreetAddress" />
+                <FontAwesomeIcon icon={faLocationDot} size={16} color="#17201A" />
+              </View>
+            </View>
 
             <Pressable style={[styles.saveButton, saving && styles.saveButtonDisabled]} onPress={handleSave} disabled={saving || loadingProfile}>
               <Text style={styles.saveButtonText}>{loadingProfile ? 'Loading Profile...' : saving ? 'Saving...' : 'Save Changes'}</Text>

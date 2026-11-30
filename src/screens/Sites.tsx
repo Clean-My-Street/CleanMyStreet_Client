@@ -2,14 +2,20 @@
 import {
   faHome,
   faNewspaper,
-  faUser,
   faUsers,
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
 import { useRouter } from "expo-router";
 import { useVideoPlayer, VideoView } from "expo-video";
 import { doc, onSnapshot } from "firebase/firestore";
-import { JSX, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ComponentProps,
+  JSX,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import {
   ActivityIndicator,
   Image,
@@ -21,8 +27,13 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { ProfileNavButton } from "../components/ProfileNavButton";
 import WebMap from "../components/WebMap";
-import { getApiErrorMessage, getReports, Report } from "../services/api";
+import {
+  getApiErrorMessage,
+  getReports,
+  Report,
+} from "../services/api";
 import { auth, db } from "../services/firebase";
 
 type ViewMode = "Map" | "List";
@@ -56,32 +67,37 @@ export default function Sites(): JSX.Element {
   const [activeFilter, setActiveFilter] = useState<Status | "All">("All");
   const [reports, setReports] = useState<Report[]>([]);
   const [selectedReport, setSelectedReport] = useState<Report | null>(null);
-  const [profilePictureUrl, setProfilePictureUrl] = useState<string | null>(null);
+  const [profilePictureUrl, setProfilePictureUrl] = useState<string | null>(
+    null,
+  );
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
 
+  // Load reports from the backend.
   const loadReports = useCallback(async () => {
     try {
       setErrorMessage("");
+
       const savedReports = await getReports();
 
-console.log(
-  "REPORT MEDIA DEBUG:",
-  savedReports.map((report) => ({
-    id: report.id,
-    imageUrl: report.imageUrl,
-    imageUrls: report.imageUrls,
-    imageCount: report.imageUrls?.length,
-    videoUrl: report.videoUrl,
-  }))
-);
+      console.log(
+        "REPORT MEDIA DEBUG:",
+        savedReports.map((report) => ({
+          id: report.id,
+          imageUrl: report.imageUrl,
+          imageUrls: report.imageUrls,
+          imageCount: report.imageUrls?.length,
+          videoUrl: report.videoUrl,
+        })),
+      );
 
-setReports(savedReports);
+      setReports(savedReports);
     } catch (error) {
       console.error("Error loading reports:", error);
+
       setErrorMessage(
-        getApiErrorMessage(error, "Could not load dumping-site reports.")
+        getApiErrorMessage(error, "Could not load dumping-site reports."),
       );
     } finally {
       setIsLoading(false);
@@ -93,7 +109,7 @@ setReports(savedReports);
     loadReports();
   }, [loadReports]);
 
-  // Load the user's profile picture.
+  // Listen for changes to the user's profile picture.
   useEffect(() => {
     if (!user) {
       setProfilePictureUrl(null);
@@ -107,10 +123,11 @@ setReports(savedReports);
       (snapshot) => {
         if (snapshot.exists()) {
           const savedUrl = snapshot.data().profilePictureUrl;
+
           setProfilePictureUrl(
             typeof savedUrl === "string" && savedUrl.trim() !== ""
               ? savedUrl
-              : null
+              : null,
           );
         } else {
           setProfilePictureUrl(null);
@@ -118,7 +135,7 @@ setReports(savedReports);
       },
       (error) => {
         console.error("Error loading profile picture:", error);
-      }
+      },
     );
 
     return unsubscribe;
@@ -129,21 +146,22 @@ setReports(savedReports);
     loadReports();
   };
 
+  // Filter reports according to their status.
   const filteredReports =
     activeFilter === "All"
       ? reports
       : reports.filter(
-          (report) => getDisplayStatus(report.status) === activeFilter
+          (report) => getDisplayStatus(report.status) === activeFilter,
         );
 
-  // Only keep a selection that is still visible under the active filter.
+  // Keep the selected report only if it is still visible.
   const visibleSelectedReport =
     selectedReport &&
     filteredReports.some((report) => report.id === selectedReport.id)
       ? selectedReport
       : null;
 
-  // Support new multiple-image reports and older single-image reports.
+  // Support both multiple-image and older single-image reports.
   const selectedImages = useMemo(() => {
     if (!visibleSelectedReport) return [];
 
@@ -155,13 +173,18 @@ setReports(savedReports);
           ? [visibleSelectedReport.imageUrl]
           : [];
 
-    return [...new Set(images.filter((url) => typeof url === "string" && url.trim()))]
-      .slice(0, 10);
+    return [
+      ...new Set(
+        images.filter(
+          (url) => typeof url === "string" && url.trim() !== "",
+        ),
+      ),
+    ].slice(0, 10);
   }, [visibleSelectedReport]);
 
   const selectedVideoUrl = visibleSelectedReport?.videoUrl || null;
 
-  // The player is created through the Expo Video hook.
+  // Create the video player for the selected report.
   const videoPlayer = useVideoPlayer(selectedVideoUrl, (player) => {
     player.loop = false;
   });
@@ -187,6 +210,15 @@ setReports(savedReports);
           </View>
 
           <Text style={styles.headerTitle}>Map & Nearby Sites</Text>
+
+          <Pressable
+            style={styles.reportSiteButton}
+            onPress={() => router.push("/reportdumping")}
+            accessibilityRole="button"
+            accessibilityLabel="Report a new dumping site"
+          >
+            <Text style={styles.reportSiteButtonText}>+ Report a site</Text>
+          </Pressable>
         </View>
 
         <ScrollView
@@ -299,7 +331,7 @@ setReports(savedReports);
             </View>
           )}
 
-          {/* SELECTED REPORT DETAILS AND MEDIA */}
+          {/* SELECTED REPORT DETAILS */}
           {visibleSelectedReport && (
             <View style={styles.selectedReportCard}>
               <View style={styles.selectedHeader}>
@@ -364,12 +396,14 @@ setReports(savedReports);
                 <View style={styles.videoSection}>
                   <Text style={styles.mediaHeading}>Recorded video</Text>
 
-                  <VideoView
-                    player={videoPlayer}
-                    style={styles.videoPlayer}
-                    nativeControls
-                    contentFit="contain"
-                  />
+                 <VideoView
+  player={
+    videoPlayer as unknown as ComponentProps<typeof VideoView>["player"]
+  }
+  style={styles.videoPlayer}
+  nativeControls
+  contentFit="contain"
+/>
                 </View>
               ) : (
                 <Text style={styles.noVideoText}>No video attached</Text>
@@ -395,7 +429,11 @@ setReports(savedReports);
             ) : errorMessage ? (
               <View style={styles.messageContainer}>
                 <Text style={styles.messageText}>{errorMessage}</Text>
-                <Pressable style={styles.retryButton} onPress={loadReports}>
+
+                <Pressable
+                  style={styles.retryButton}
+                  onPress={loadReports}
+                >
                   <Text style={styles.retryButtonText}>Try again</Text>
                 </Pressable>
               </View>
@@ -517,21 +555,7 @@ setReports(savedReports);
             <FontAwesomeIcon icon={faUsers} size={20} color="#124A2A" />
           </Pressable>
 
-          <Pressable
-            onPress={() => router.push("/profile")}
-            accessibilityLabel="View profile"
-            style={styles.profileNavButton}
-          >
-            {profilePictureUrl ? (
-              <Image
-                source={{ uri: profilePictureUrl }}
-                style={styles.profileNavImage}
-                onError={() => setProfilePictureUrl(null)}
-              />
-            ) : (
-              <FontAwesomeIcon icon={faUser} size={20} color="#124A2A" />
-            )}
-          </Pressable>
+          <ProfileNavButton />
         </View>
       </View>
     </SafeAreaView>
@@ -580,7 +604,7 @@ const styles = StyleSheet.create({
     paddingBottom: 30,
   },
   header: {
-    height: 55,
+    minHeight: 55,
     paddingHorizontal: 16,
     flexDirection: "row",
     alignItems: "center",
@@ -606,10 +630,22 @@ const styles = StyleSheet.create({
     resizeMode: "contain",
   },
   headerTitle: {
+    flex: 1,
     color: "#17201A",
     fontSize: 14,
     fontWeight: "700",
     marginLeft: 9,
+  },
+  reportSiteButton: {
+    backgroundColor: "#1F7A3F",
+    borderRadius: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  reportSiteButtonText: {
+    color: "#FFFFFF",
+    fontSize: 11,
+    fontWeight: "700",
   },
   viewToggle: {
     flexDirection: "row",
@@ -877,18 +913,5 @@ const styles = StyleSheet.create({
     fontSize: 28,
     fontWeight: "300",
     lineHeight: 30,
-  },
-  profileNavButton: {
-    width: 36,
-    height: 36,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  profileNavImage: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: "#36B86B",
   },
 });
