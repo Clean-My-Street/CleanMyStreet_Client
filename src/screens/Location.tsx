@@ -381,8 +381,8 @@ export default function Location(): JSX.Element {
             <Text style={styles.addButtonText}>+</Text>
           </Pressable>
           <Pressable
-            onPress={() => router.push("/notifications")}
-            accessibilityLabel="View notifications"
+            onPress={() => router.push("/community")}
+            accessibilityLabel="View community"
           >
             <FontAwesomeIcon icon={faUsers} size={20} color="#124A2A" />
           </Pressable>
