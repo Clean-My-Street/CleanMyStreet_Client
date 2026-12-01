@@ -1,6 +1,8 @@
 
 import {
     createUserWithEmailAndPassword,
+    EmailAuthProvider,
+    reauthenticateWithCredential,
     signInWithEmailAndPassword,
     signOut,
     updateProfile,
@@ -12,6 +14,9 @@ import {
     setDoc,
 } from "firebase/firestore";
 
+import { LEGAL_VERSION } from "../constants/legal";
+import { requestAccountDeletion } from "./api";
+import { clearCommunityGroups } from "./communityGroupService";
 import { auth, db } from "./firebase";
 
 // Register a new user
@@ -50,6 +55,9 @@ export async function registerWithEmail(
     phoneNumber: "",
     bio: "",
     profilePictureUrl: null,
+    // The user ticked "I agree" to this version of the terms and privacy policy.
+    termsAcceptedAt: serverTimestamp(),
+    termsVersion: LEGAL_VERSION,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
@@ -74,4 +82,26 @@ export async function loginWithEmail(
 // Log out the current user
 export async function logoutUser() {
   await signOut(auth);
+}
+
+// Permanently deletes the signed-in user's account. The password is checked
+// again first, and the fresh sign-in lets the server accept the request.
+export async function deleteAccount(password: string) {
+  const user = auth.currentUser;
+  if (!user?.email) {
+    throw new Error("You must be signed in to delete your account.");
+  }
+
+  await reauthenticateWithCredential(
+    user,
+    EmailAuthProvider.credential(user.email, password)
+  );
+  // Make sure the token sent to the server carries the new sign-in time.
+  await user.getIdToken(true);
+  await requestAccountDeletion();
+
+  const userId = user.uid;
+  await clearCommunityGroups(userId).catch(() => undefined);
+  // The account no longer exists; this clears the session on this device.
+  await signOut(auth).catch(() => undefined);
 }

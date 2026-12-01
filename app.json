@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "CleanMyStreet_Client",
+    "name": "CleanMyStreet",
     "slug": "CleanMyStreet_Client",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -8,7 +8,8 @@
     "scheme": "cleanmystreet",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "icon": "./assets/images/cleanmystreet.png"
+      "icon": "./assets/images/cleanmystreet.png",
+      "bundleIdentifier": "com.cleanmystreet.app"
     },
     "android": {
       "adaptiveIcon": {
@@ -18,7 +19,7 @@
         "monochromeImage": "./assets/images/cleanmystreet.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.anonymous.CleanMyStreet_Client"
+      "package": "com.cleanmystreet.app"
     },
     "web": {
       "output": "single",
@@ -57,6 +58,14 @@
           "cameraPermission": "Allow CleanMyStreet to take a photo of a reported dumping site.",
           "microphonePermission": false,
           "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow CleanMyStreet to use a photo from your library as your profile picture.",
+          "cameraPermission": false,
+          "microphonePermission": false
         }
       ]
     ],
