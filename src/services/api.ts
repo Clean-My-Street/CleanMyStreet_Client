@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { getAppCheckToken } from './appCheck';
 import { auth } from './firebase';
 
 const api = axios.create({
@@ -17,6 +18,10 @@ api.interceptors.request.use(async (config) => {
   }
 
   config.headers.set('Authorization', `Bearer ${await user.getIdToken()}`);
+  const appCheckToken = await getAppCheckToken();
+  if (appCheckToken) {
+    config.headers.set('X-Firebase-AppCheck', appCheckToken);
+  }
   return config;
 });
 
@@ -86,9 +91,10 @@ export function getApiErrorMessage(error: unknown, fallback: string): string {
 }
 
 export async function createReport(input: CreateReportInput) {
+  // The campaign is created when a moderator verifies the report.
   const response = await api.post<{
     id: string;
-    campaignId: string;
+    campaignId: null;
     status: 'pending_verification';
     createdAt: string;
   }>('/reports', input);
@@ -197,6 +203,70 @@ export async function toggleBlockUser(userId: string, name: string) {
 // have signed in within the last few minutes; see deleteAccount in authService.
 export async function requestAccountDeletion() {
   const response = await api.post<{ deleted: true }>('/account/delete', {});
+  return response.data;
+}
+
+// ---------------------------------------------------------------------------
+// Moderator actions. The server checks the caller is a moderator.
+
+export type AdminCampaignStatus =
+  | 'funding'
+  | 'funded'
+  | 'scheduled'
+  | 'completed'
+  | 'cancelled';
+
+export async function verifyReport(
+  reportId: string,
+  input: { goalAmount?: number; title?: string } = {},
+) {
+  const response = await api.post<{ reportId: string; campaignId: string }>(
+    `/admin/reports/${encodeURIComponent(reportId)}/verify`,
+    input,
+  );
+  return response.data;
+}
+
+export async function rejectReport(reportId: string, reason: string) {
+  const response = await api.post<{ reportId: string }>(
+    `/admin/reports/${encodeURIComponent(reportId)}/reject`,
+    { reason },
+  );
+  return response.data;
+}
+
+export async function setCampaignStatus(
+  campaignId: string,
+  input: {
+    status: AdminCampaignStatus;
+    note?: string;
+    scheduledFor?: string;
+    goalAmount?: number;
+  },
+) {
+  const response = await api.post<{ campaignId: string; status: string }>(
+    `/admin/campaigns/${encodeURIComponent(campaignId)}/status`,
+    input,
+  );
+  return response.data;
+}
+
+export async function markPaymentRefunded(paymentId: string, reference?: string) {
+  const response = await api.post<{ paymentId: string }>(
+    `/admin/payments/${encodeURIComponent(paymentId)}/refunded`,
+    { reference },
+  );
+  return response.data;
+}
+
+export async function moderateContent(
+  content: ReportableContent,
+  action: 'hide' | 'restore' | 'dismiss',
+) {
+  const response = await api.post<{ resolved: number }>(
+    '/admin/moderation/content',
+    { ...content, action },
+  );
   return response.data;
 }
 

@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: App (typecheck and tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # Generates the typed-route declarations (.expo/types) that tsc needs.
+      - run: CI=1 timeout 90 npx expo start --offline --port 8099 || true
+      - run: npm run typecheck
+      - run: npm test
+      # Fails if the legal text no longer builds into the public pages.
+      - run: npm run legal:build -- --draft
+
+  functions:
+    name: Cloud Functions (build and tests)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: functions
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: functions/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm test

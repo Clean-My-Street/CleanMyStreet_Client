@@ -27,6 +27,19 @@ module.exports = ({ config }) => ({
   },
   plugins: [
     ...(config.plugins ?? []),
+    // Uploads source maps to Sentry during EAS builds when the project is
+    // configured (SENTRY_ORG, SENTRY_PROJECT and SENTRY_AUTH_TOKEN as EAS secrets).
+    ...(process.env.SENTRY_ORG && process.env.SENTRY_PROJECT
+      ? [
+          [
+            "@sentry/react-native/expo",
+            {
+              organization: process.env.SENTRY_ORG,
+              project: process.env.SENTRY_PROJECT,
+            },
+          ],
+        ]
+      : []),
     ...(googleMapsApiKey
       ? [
           [

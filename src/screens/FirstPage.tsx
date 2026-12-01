@@ -19,6 +19,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   loginWithEmail,
   registerWithEmail,
+  sendPasswordReset,
 } from '../services/authService';
 
 export function FirstPage(): JSX.Element {
@@ -120,7 +121,7 @@ export function FirstPage(): JSX.Element {
 
         Alert.alert(
           'Account created',
-          'Your CleanMyStreet account has been created successfully.',
+          `We sent a verification link to ${cleanEmail}. Open it to confirm your email address.`,
         );
       } else {
         await loginWithEmail(cleanEmail, password);
@@ -173,6 +174,41 @@ export function FirstPage(): JSX.Element {
     } finally {
       setIsSubmitting(false);
     }
+  }
+
+  async function handleForgotPassword() {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      Alert.alert(
+        'Enter your email',
+        'Type the email address you signed up with, then tap "Forgot password?" again.',
+      );
+      return;
+    }
+    try {
+      setIsSubmitting(true);
+      await sendPasswordReset(cleanEmail);
+    } catch (error: any) {
+      // Unknown addresses are not revealed; only real failures are shown.
+      if (error?.code === 'auth/network-request-failed') {
+        Alert.alert('Network error', 'Check your internet connection and try again.');
+        return;
+      }
+      if (error?.code === 'auth/too-many-requests') {
+        Alert.alert('Too many attempts', 'Please wait a while and try again.');
+        return;
+      }
+      if (error?.code !== 'auth/user-not-found') {
+        Alert.alert('Could not send the email', 'Please try again.');
+        return;
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+    Alert.alert(
+      'Check your email',
+      `If an account exists for ${cleanEmail}, we've sent a link to reset your password.`,
+    );
   }
 
   return (
@@ -360,6 +396,18 @@ export function FirstPage(): JSX.Element {
               </TouchableOpacity>
             </View>
 
+            {!isCreatingAccount && (
+              <TouchableOpacity
+                style={styles.forgotPasswordButton}
+                onPress={handleForgotPassword}
+                disabled={isSubmitting}
+                accessibilityRole="button"
+                accessibilityHint="Emails you a link to reset your password"
+              >
+                <Text style={styles.forgotPasswordText}>Forgot password?</Text>
+              </TouchableOpacity>
+            )}
+
             {isCreatingAccount && (
               <>
                 <Text style={styles.inputText}>Confirm Password:</Text>
@@ -496,6 +544,16 @@ export function FirstPage(): JSX.Element {
 }
 
 const styles = StyleSheet.create({
+  forgotPasswordButton: {
+    alignSelf: 'flex-end',
+    paddingVertical: 6,
+    marginBottom: 4,
+  },
+  forgotPasswordText: {
+    color: '#176A39',
+    fontSize: 13,
+    fontWeight: '600',
+  },
   termsRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',

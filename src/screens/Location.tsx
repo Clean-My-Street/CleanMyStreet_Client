@@ -145,7 +145,7 @@ export default function Location(): JSX.Element {
 
     setIsSubmitting(true);
     try {
-      const report = await submitDumpingReport({
+      await submitDumpingReport({
         siteName: siteName.trim(),
         description: reportDescription,
         wasteType,
@@ -155,18 +155,8 @@ export default function Location(): JSX.Element {
       });
       Alert.alert(
         "Site reported",
-        "Your site is listed on Sites, and a cleanup campaign for it is now open for pledges on Home.",
-        [
-          { text: "See sites", onPress: () => router.replace("/sites") },
-          {
-            text: "View campaign",
-            onPress: () =>
-              router.replace({
-                pathname: "/previewcampaign",
-                params: { campaignId: report.campaignId },
-              }),
-          },
-        ],
+        "Thank you! A moderator will check your report. Once it is verified, a cleanup campaign opens for pledges and we'll let you know.",
+        [{ text: "See sites", onPress: () => router.replace("/sites") }],
       );
     } catch (error) {
       Alert.alert(

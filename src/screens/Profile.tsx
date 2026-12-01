@@ -7,11 +7,12 @@ import {
   faNewspaper,
   faRightFromBracket,
   faShieldHalved,
+  faUserShield,
   faUsers
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
 import { useRouter } from "expo-router";
-import { JSX } from "react";
+import { JSX, useEffect, useState } from "react";
 import {
   Alert,
   Image,
@@ -23,7 +24,12 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ProfileNavButton } from "../components/ProfileNavButton";
-import { logoutUser } from "../services/authService";
+import { subscribeIsAdmin } from "../services/adminService";
+import {
+  logoutUser,
+  refreshEmailVerified,
+  resendVerificationEmail,
+} from "../services/authService";
 import { auth } from "../services/firebase";
 
 type ProfileRowProps = {
@@ -38,6 +44,51 @@ export default function Profile(): JSX.Element {
   const profileName =
     user?.displayName?.trim() || user?.email?.split("@")[0] || "User";
   const profileEmail = user?.email || "No email available";
+  const [isEmailVerified, setIsEmailVerified] = useState(
+    user?.emailVerified ?? false,
+  );
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [isSendingVerification, setIsSendingVerification] = useState(false);
+
+  useEffect(() => {
+    if (!user) return;
+    // Pick up a link opened since the app last refreshed the session.
+    refreshEmailVerified()
+      .then(setIsEmailVerified)
+      .catch(() => undefined);
+    return subscribeIsAdmin(user.uid, setIsAdmin);
+  }, [user]);
+
+  async function handleResendVerification() {
+    setIsSendingVerification(true);
+    try {
+      await resendVerificationEmail();
+      Alert.alert(
+        "Verification email sent",
+        `Open the link we sent to ${profileEmail}, then come back and tap "I've verified".`,
+      );
+    } catch (error) {
+      Alert.alert(
+        "Could not send the email",
+        error instanceof Error && error.message.includes("too-many-requests")
+          ? "Please wait a few minutes before asking for another email."
+          : "Please try again.",
+      );
+    } finally {
+      setIsSendingVerification(false);
+    }
+  }
+
+  async function handleCheckVerification() {
+    const verified = await refreshEmailVerified().catch(() => false);
+    setIsEmailVerified(verified);
+    if (!verified) {
+      Alert.alert(
+        "Not verified yet",
+        "Open the link in the email we sent, then try again.",
+      );
+    }
+  }
   const avatarInitials =
     profileName
       .split(/\s+/)
@@ -98,9 +149,53 @@ export default function Profile(): JSX.Element {
             </Pressable>
           </View>
 
-          <View style={styles.verifiedBadge}>
-            <Text style={styles.verifiedBadgeText}>✓</Text>
-          </View>
+          {isEmailVerified ? (
+            <View
+              style={styles.verifiedBadge}
+              accessibilityLabel="Email address verified"
+            >
+              <Text style={styles.verifiedBadgeText}>✓</Text>
+            </View>
+          ) : (
+            <View style={styles.verifyBanner}>
+              <Text style={styles.verifyTitle}>Verify your email address</Text>
+              <Text style={styles.verifyText}>
+                Confirm {profileEmail} so we can reach you about your reports,
+                payments and account.
+              </Text>
+              <View style={styles.verifyActions}>
+                <Pressable
+                  style={styles.verifyButton}
+                  onPress={handleResendVerification}
+                  disabled={isSendingVerification}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.verifyButtonText}>
+                    {isSendingVerification ? "Sending..." : "Send link"}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={styles.verifyButtonSecondary}
+                  onPress={handleCheckVerification}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.verifyButtonSecondaryText}>
+                    I've verified
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          )}
+
+          {isAdmin && (
+            <ProfileSection title="Moderation">
+              <ProfileRow
+                icon={faUserShield}
+                label="Moderator tools"
+                onPress={() => router.push("/admin")}
+              />
+            </ProfileSection>
+          )}
 
           <ProfileSection title="Account">
             <ProfileRow
@@ -178,7 +273,7 @@ function ProfileSection({
   children,
 }: {
   title: string;
-  children: JSX.Element[];
+  children: JSX.Element | JSX.Element[];
 }): JSX.Element {
   return (
     <View style={styles.section}>
@@ -261,6 +356,29 @@ const styles = StyleSheet.create({
     marginTop: -5,
   },
   verifiedBadgeText: { color: "#FFFFFF", fontSize: 8, fontWeight: "800" },
+  verifyBanner: {
+    marginTop: 16,
+    borderRadius: 10,
+    backgroundColor: "#FFF6E0",
+    padding: 12,
+  },
+  verifyTitle: { color: "#17201A", fontSize: 12, fontWeight: "700" },
+  verifyText: { color: "#5C5136", fontSize: 11, lineHeight: 15, marginTop: 4 },
+  verifyActions: { flexDirection: "row", gap: 8, marginTop: 10 },
+  verifyButton: {
+    backgroundColor: "#36B86B",
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  verifyButtonText: { color: "#FFFFFF", fontSize: 11, fontWeight: "700" },
+  verifyButtonSecondary: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  verifyButtonSecondaryText: { color: "#17201A", fontSize: 11, fontWeight: "600" },
   section: { marginTop: 25 },
   sectionTitle: { color: "#17201A", fontSize: 12, marginBottom: 8 },
   rowGroup: { borderTopWidth: 1, borderTopColor: "#F0F1F0" },

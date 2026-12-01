@@ -50,3 +50,6 @@ example
 # Firebase Functions secrets for the emulator
 functions/.secret.local
 functions/.env
+
+# Generated legal pages for Firebase Hosting (npm run legal:build)
+/public/

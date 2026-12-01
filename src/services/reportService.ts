@@ -12,6 +12,22 @@ import { deleteObject, ref, uploadBytes } from "firebase/storage";
 import { auth, db, storage } from "./firebase";
 import { createReport, type CreateReportInput } from "./api";
 import { readLocalImage } from "../utils/readLocalImage";
+import {
+  isClosedStatus,
+  isPendingReviewStatus,
+  siteStatusOf,
+  type SiteStatus,
+} from "../utils/siteStatus";
+
+// The status helpers live in utils/siteStatus so they can be tested without
+// Firebase; they are re-exported here for existing imports.
+export {
+  isClosedStatus,
+  isPendingReviewStatus,
+  siteStatusOf,
+  siteStatusText,
+  type SiteStatus,
+} from "../utils/siteStatus";
 
 export type WasteType = "Household" | "Construction" | "Illegal Dumping";
 
@@ -27,7 +43,6 @@ export type ReportedSite = {
   createdAt: Date;
 };
 
-export type SiteStatus = "Reported" | "Funding" | "Scheduled" | "Cleaned";
 
 export type Site = ReportedSite & {
   siteStatus: SiteStatus;
@@ -43,21 +58,6 @@ export type SubmitDumpingReportInput = {
   longitude: number;
   photoUri: string;
 };
-
-export function isPendingReviewStatus(status: string): boolean {
-  return status.toLowerCase().startsWith("pending");
-}
-
-// Groups the report statuses the server uses into the stages users see.
-export function siteStatusOf(status: string): SiteStatus {
-  const normalized = status.toLowerCase();
-  if (normalized.startsWith("funding")) return "Funding";
-  if (normalized.startsWith("scheduled")) return "Scheduled";
-  if (normalized.startsWith("cleaned") || normalized.startsWith("completed")) {
-    return "Cleaned";
-  }
-  return "Reported";
-}
 
 export function siteTitle(site: Pick<ReportedSite, "siteName" | "wasteType">) {
   return site.siteName ?? `${site.wasteType} site`;
@@ -119,12 +119,14 @@ export function subscribeSites(
       reportDocs.flatMap((report) => {
         const site = toReportedSite(report);
         if (!site) return [];
+        const isOwn = ownReportIds.has(site.id);
+        if (isClosedStatus(site.status) && !isOwn) return [];
         return [
           {
             ...site,
             siteStatus: siteStatusOf(site.status),
             isPendingReview: isPendingReviewStatus(site.status),
-            isOwn: ownReportIds.has(site.id),
+            isOwn,
           },
         ];
       }),
@@ -176,7 +178,11 @@ export function subscribeRecentReportedSites(
     const sites = reportDocs.flatMap((report) => {
       if (ownReportIds.has(report.id)) return [];
       const site = toReportedSite(report);
-      return site && !isPendingReviewStatus(site.status) ? [site] : [];
+      return site &&
+        !isPendingReviewStatus(site.status) &&
+        !isClosedStatus(site.status)
+        ? [site]
+        : [];
     });
     onSites(sites);
   };

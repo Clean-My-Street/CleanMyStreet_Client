@@ -17,10 +17,13 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { SearchBar } from "../components/SearchBar";
+import { matchesSearch } from "../utils/search";
 import { ProfileNavButton } from "../components/ProfileNavButton";
 import { useDeviceLocation } from "../hooks/useDeviceLocation";
 import { useSavedItems } from "../hooks/useSavedItems";
 import {
+  siteStatusText,
   siteTitle,
   subscribeSites,
   type Site,
@@ -45,6 +48,7 @@ export default function Sites(): JSX.Element {
 
   const [viewMode, setViewMode] = useState<ViewMode>("Map");
   const [activeFilter, setActiveFilter] = useState<Status | "All">("All");
+  const [search, setSearch] = useState("");
   const [sites, setSites] = useState<Site[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -100,10 +104,11 @@ export default function Sites(): JSX.Element {
     return withDistance;
   }, [deviceLocation.location, sites]);
 
-  const filteredSites =
-    activeFilter === "All"
-      ? sitesWithDistance
-      : sitesWithDistance.filter((site) => site.siteStatus === activeFilter);
+  const filteredSites = sitesWithDistance.filter(
+    (site) =>
+      (activeFilter === "All" || site.siteStatus === activeFilter) &&
+      matchesSearch(search, site.siteName, site.description, site.wasteType),
+  );
 
   const describeDistance = (site: SiteWithDistance) => {
     if (site.distanceKm !== null) {
@@ -183,6 +188,12 @@ export default function Sites(): JSX.Element {
               </Text>
             </Pressable>
           </View>
+
+          <SearchBar
+            value={search}
+            onChangeText={setSearch}
+            placeholder="Search sites by name, description or waste type"
+          />
 
           {/* STATUS FILTER */}
           <ScrollView
@@ -376,9 +387,7 @@ export default function Sites(): JSX.Element {
                             getStatusTextStyle(site.siteStatus),
                           ]}
                         >
-                          {site.isPendingReview
-                            ? "Awaiting review"
-                            : site.siteStatus}
+                          {siteStatusText(site)}
                         </Text>
                       </View>
                       {site.isOwn && (
@@ -397,11 +406,7 @@ export default function Sites(): JSX.Element {
                         itemId: site.id,
                         type: "site",
                         title: siteTitle(site),
-                        detail: `${site.wasteType} · ${
-                          site.isPendingReview
-                            ? "Awaiting review"
-                            : site.siteStatus
-                        }`,
+                        detail: `${site.wasteType} · ${siteStatusText(site)}`,
                       })
                     }
                     disabled={

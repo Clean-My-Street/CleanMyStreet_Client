@@ -31,9 +31,14 @@ service cloud.firestore {
           'termsAcceptedAt',
           'termsVersion',
           'createdAt',
-          'updatedAt'
+          'updatedAt',
+          'Type'
         ])
         && data.uid == request.auth.uid
+        // Type (the moderator role) is set in the console; users can keep it
+        // on their profile but never add or change it.
+        && (!('Type' in data)
+          || (resource != null && 'Type' in resource.data && data.Type == resource.data.Type))
         && (!('fullName' in data) || (data.fullName is string && data.fullName.size() <= 100))
         && (!('email' in data) || (data.email is string && data.email.size() <= 254))
         && (!('homeAddress' in data) || (data.homeAddress is string && data.homeAddress.size() <= 300))
@@ -101,6 +106,19 @@ service cloud.firestore {
       match /blockedUsers/{blockedUserId} {
         allow read: if request.auth != null && request.auth.uid == userId;
         allow write: if false;
+      }
+
+      // Expo push tokens for this user's devices. The server reads them to send
+      // push notifications when "Report and campaign alerts" is on.
+      match /pushTokens/{tokenId} {
+        allow read, delete: if request.auth != null && request.auth.uid == userId;
+        allow create, update: if request.auth != null
+          && request.auth.uid == userId
+          && request.resource.data.keys().hasOnly(['token', 'platform', 'updatedAt'])
+          && request.resource.data.token is string
+          && request.resource.data.token.size() <= 200
+          && request.resource.data.platform in ['ios', 'android']
+          && request.resource.data.updatedAt is timestamp;
       }
 
       match /savedItems/{savedItemId} {
@@ -193,12 +211,20 @@ service cloud.firestore {
     // Ozow payments, written only by the API. Each user can read their own,
     // so the app can follow a payment's status live.
     match /payments/{paymentId} {
-      allow read: if request.auth != null
-        && resource.data.userId == request.auth.uid;
+      allow read: if (request.auth != null
+        && resource.data.userId == request.auth.uid)
+        || isAdmin();
       allow write: if false;
     }
 
-    // contentReports (moderation reports), rateLimits and anything not listed above are server-only: with no
+    // Moderation reports. Moderators read them in the app's Admin screen; all
+    // writes go through the API.
+    match /contentReports/{reportId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // rateLimits and anything not listed above are server-only: with no
     // matching rule, client access is denied.
   }
 }

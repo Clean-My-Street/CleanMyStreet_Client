@@ -1,8 +1,18 @@
+import Constants from "expo-constants";
 import type * as NotificationsModule from "expo-notifications";
+import {
+  deleteDoc,
+  doc,
+  serverTimestamp,
+  setDoc,
+} from "firebase/firestore";
 import { Platform } from "react-native";
+import { db } from "./firebase";
 
-// The app only uses local notifications, scheduled or shown by this device.
-// There are no push tokens and no server-sent notifications.
+// Local notifications (the weekly cleanup reminder) are scheduled on this
+// device. Report and campaign updates arrive as push notifications: the app
+// stores this device's Expo push token at users/{uid}/pushTokens and the
+// onNotificationCreated Cloud Function sends to it.
 const REMINDER_ID = "weekly-cleanup-reminder";
 const REMINDER_CHANNEL_ID = "cleanup-reminders";
 const ACTIVITY_CHANNEL_ID = "activity-alerts";
@@ -131,4 +141,60 @@ export async function syncCleanupReminders(enabled: boolean): Promise<void> {
   } else {
     await disableCleanupReminders();
   }
+}
+
+let registeredPushToken: string | null = null;
+
+function easProjectId(): string | undefined {
+  const fromExpoConfig = Constants.expoConfig?.extra?.eas?.projectId;
+  return typeof fromExpoConfig === "string"
+    ? fromExpoConfig
+    : Constants.easConfig?.projectId;
+}
+
+// Saves this device's push token for the user, without prompting. Returns
+// false when push isn't available (web, simulators, no permission, Expo Go).
+export async function registerPushToken(userId: string): Promise<boolean> {
+  const Notifications = getNotifications();
+  if (!Notifications || !(await hasNotificationPermission())) return false;
+  const projectId = easProjectId();
+  if (!projectId) return false;
+  try {
+    const { data: token } = await Notifications.getExpoPushTokenAsync({ projectId });
+    await setDoc(doc(db, "users", userId, "pushTokens", token), {
+      token,
+      platform: Platform.OS === "ios" ? "ios" : "android",
+      updatedAt: serverTimestamp(),
+    });
+    registeredPushToken = token;
+    return true;
+  } catch (error) {
+    // Push needs a development or store build on a real device.
+    console.warn("Push notifications are unavailable on this device.", error);
+    return false;
+  }
+}
+
+// Forgets this device's token, e.g. before signing out, so the next person to
+// use the device doesn't get the previous user's notifications.
+export async function unregisterPushToken(userId: string): Promise<void> {
+  if (!registeredPushToken) return;
+  const token = registeredPushToken;
+  registeredPushToken = null;
+  await deleteDoc(doc(db, "users", userId, "pushTokens", token));
+}
+
+// Calls onOpen with the in-app path a tapped notification points at.
+export function addNotificationTapListener(
+  onOpen: (path: string) => void,
+): () => void {
+  const Notifications = getNotifications();
+  if (!Notifications) return () => {};
+  const subscription = Notifications.addNotificationResponseReceivedListener(
+    (response) => {
+      const url = response.notification.request.content.data?.url;
+      if (typeof url === "string" && url.startsWith("/")) onOpen(url);
+    },
+  );
+  return () => subscription.remove();
 }

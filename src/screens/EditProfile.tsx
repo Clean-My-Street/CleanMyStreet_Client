@@ -2,7 +2,7 @@ import { faCamera, faComments, faEnvelope, faHome, faLocationDot, faNewspaper, f
 import { FontAwesomeIcon } from '@fortawesome/react-native-fontawesome';
 import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
-import { updateEmail, updateProfile } from 'firebase/auth';
+import { updateProfile, verifyBeforeUpdateEmail } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { useEffect, useState } from 'react';
@@ -159,18 +159,13 @@ const handleAddPhoto = async () => {
 };
 
 const handleSave = async () => {
-  console.log("1. Save button pressed");
-
   if (!user) {
-    console.error("STOP: No signed-in user found.");
     Alert.alert(
       "Not signed in",
       "Please sign in again before saving your profile."
     );
     return;
   }
-
-  console.log("2. Signed-in UID:", user.uid);
 
   const trimmedName = fullName.trim();
   const trimmedEmail = email.trim().toLowerCase();
@@ -194,89 +189,62 @@ const handleSave = async () => {
   setSaving(true);
 
   try {
-    console.log("3. Updating authentication details if needed");
-
-    if (trimmedEmail !== (user.email ?? "").toLowerCase()) {
-      await updateEmail(user, trimmedEmail);
+    // A new email address only takes effect once the user opens the link
+    // sent to it, so nobody can move an account to an address they don't own.
+    const currentEmail = (user.email ?? "").toLowerCase();
+    const isChangingEmail = trimmedEmail !== currentEmail;
+    if (isChangingEmail) {
+      await verifyBeforeUpdateEmail(user, trimmedEmail);
     }
 
     if (trimmedName !== (user.displayName ?? "")) {
       await updateProfile(user, { displayName: trimmedName });
     }
 
-    console.log("4. Authentication update completed");
+    const profileRef = doc(db, 'users', user.uid);
+    const existing = await getDoc(profileRef);
+    const existingData = existing.exists() ? existing.data() : {};
 
-   const profileRef = doc(db, 'users', user.uid);
+    // Keep the existing URL unless the user selected a new image.
+    let profilePictureUrl: string | null =
+      existingData.profilePictureUrl ?? null;
 
-console.log('Reading existing profile:', user.uid);
+    if (selectedImageUri) {
+      const imageBlob = await readLocalImage(selectedImageUri);
+      // A consistent Storage path for this user's profile picture.
+      const imageRef = ref(storage, `users/${user.uid}/profilePicture`);
+      await uploadBytes(imageRef, imageBlob, {
+        contentType: selectedImageMimeType,
+      });
+      profilePictureUrl = await getDownloadURL(imageRef);
+    }
 
-const existing = await getDoc(profileRef);
-const existingData = existing.exists() ? existing.data() : {};
-
-// Keep the existing URL unless the user selected a new image.
-let profilePictureUrl: string | null =
-  existingData.profilePictureUrl ?? null;
-
-if (selectedImageUri) {
-  console.log('Uploading profile picture to Firebase Storage...');
-
-  // Read the selected local image.
-  const imageBlob = await readLocalImage(selectedImageUri);
-
-  // Use a consistent Storage path for this user's profile picture.
-  const imageRef = ref(
-    storage,
-    `users/${user.uid}/profilePicture`
-  );
-
-  // Upload the image and its content type.
-  await uploadBytes(imageRef, imageBlob, {
-    contentType: selectedImageMimeType,
-  });
-
-  // Get the URL that will be saved in Firestore.
-  profilePictureUrl = await getDownloadURL(imageRef);
-
-  console.log('Profile picture uploaded successfully.');
-  console.log('Download URL obtained.');
-}
-
-await setDoc(
-  profileRef,
-  {
-    uid: user.uid,
-    fullName: trimmedName,
-    email: trimmedEmail,
-    homeAddress: trimmedAddress,
-    phoneNumber: phoneNumber.trim(),
-    bio: bio.trim(),
-    profilePictureUrl,
-    createdAt: existingData.createdAt ?? serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  },
-  { merge: true }
-);
-
-console.log('Profile details and picture URL saved to Firestore.');
-
-    console.log("7. Firestore save completed successfully");
-    const savedDoc = await getDoc(profileRef);
-
-    console.log(
-      '8. SAVED FIRESTORE DATA:',
-      savedDoc.exists() ? savedDoc.data() : 'DOCUMENT NOT FOUND'
+    await setDoc(
+      profileRef,
+      {
+        uid: user.uid,
+        fullName: trimmedName,
+        // The confirmed address; a pending change isn't stored until verified.
+        email: currentEmail || trimmedEmail,
+        homeAddress: trimmedAddress,
+        phoneNumber: phoneNumber.trim(),
+        bio: bio.trim(),
+        profilePictureUrl,
+        createdAt: existingData.createdAt ?? serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
     );
-
 
     Alert.alert(
       "Profile saved",
-      "Your profile details have been updated.",
+      isChangingEmail
+        ? `Your profile was updated. To change your email, open the link we sent to ${trimmedEmail}.`
+        : "Your profile details have been updated.",
       [{ text: "OK", onPress: () => router.back() }]
     );
   } catch (error: any) {
-    console.error("SAVE FAILED:", error);
-    console.error("Firebase error code:", error?.code);
-    console.error("Firebase error message:", error?.message);
+    console.error("Could not save the profile.", error?.code ?? error);
 
     if (error?.code === "auth/requires-recent-login") {
       Alert.alert(
@@ -285,10 +253,12 @@ console.log('Profile details and picture URL saved to Firestore.');
       );
     } else if (error?.code === "auth/invalid-email") {
       Alert.alert("Invalid email", "Please enter a valid email address.");
+    } else if (error?.code === "auth/email-already-in-use") {
+      Alert.alert("Email in use", "Another account already uses that email address.");
     } else {
       Alert.alert(
         "Save failed",
-        error?.message ?? "Could not save your profile. Please try again."
+        "Could not save your profile. Please try again."
       );
     }
   } finally {

@@ -3,6 +3,8 @@ import {
     createUserWithEmailAndPassword,
     EmailAuthProvider,
     reauthenticateWithCredential,
+    sendEmailVerification,
+    sendPasswordResetEmail,
     signInWithEmailAndPassword,
     signOut,
     updateProfile,
@@ -18,6 +20,7 @@ import { LEGAL_VERSION } from "../constants/legal";
 import { requestAccountDeletion } from "./api";
 import { clearCommunityGroups } from "./communityGroupService";
 import { auth, db } from "./firebase";
+import { unregisterPushToken } from "./localNotificationService";
 
 // Register a new user
 export async function registerWithEmail(
@@ -62,7 +65,34 @@ export async function registerWithEmail(
     updatedAt: serverTimestamp(),
   });
 
+  // 4. Ask the user to confirm their email address. A failure here shouldn't
+  //    undo the sign-up; they can resend it from their profile.
+  await sendEmailVerification(user).catch((error) =>
+    console.warn("Could not send the verification email.", error)
+  );
+
   return user;
+}
+
+// Emails a password reset link. Firebase does not say whether an account
+// exists for the address, so callers should show the same message either way.
+export async function sendPasswordReset(email: string) {
+  await sendPasswordResetEmail(auth, email.trim().toLowerCase());
+}
+
+// Sends the email verification link again to the signed-in user.
+export async function resendVerificationEmail() {
+  const user = auth.currentUser;
+  if (!user) throw new Error("You must be signed in.");
+  await sendEmailVerification(user);
+}
+
+// Fetches the latest emailVerified flag after the user opened the link.
+export async function refreshEmailVerified(): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user) return false;
+  await user.reload();
+  return user.emailVerified;
 }
 
 // Log in an existing user
@@ -81,6 +111,13 @@ export async function loginWithEmail(
 
 // Log out the current user
 export async function logoutUser() {
+  const userId = auth.currentUser?.uid;
+  // Stop this device getting the account's push notifications.
+  if (userId) {
+    await unregisterPushToken(userId).catch((error) =>
+      console.warn("Could not remove this device's push token.", error)
+    );
+  }
   await signOut(auth);
 }
 

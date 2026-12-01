@@ -4,6 +4,7 @@ import { useRouter } from 'expo-router';
 import { JSX, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { LegalUpdateBanner } from "../components/LegalUpdateBanner";
 import { ProfileNavButton } from '../components/ProfileNavButton';
 import { useDeviceLocation } from '../hooks/useDeviceLocation';
 import {
@@ -32,7 +33,9 @@ export default function Home(): JSX.Element {
   useEffect(() => {
     const unsubscribeCampaigns = subscribeCampaigns(
       (nextCampaigns) => {
-        setCampaigns(nextCampaigns);
+        setCampaigns(
+          nextCampaigns.filter((campaign) => campaign.status !== "cancelled"),
+        );
         setAreCampaignsLoading(false);
       },
       (error) => {
@@ -100,6 +103,8 @@ export default function Home(): JSX.Element {
             </View>
           </View>
 
+          <LegalUpdateBanner />
+
           <View style={styles.welcomeCard}>
             <Text style={styles.welcomeText}>
               Reshaping communities, Restoring Value
@@ -165,7 +170,7 @@ export default function Home(): JSX.Element {
           {!areCampaignsLoading && !campaignsError && campaigns.length === 0 && (
             <View style={styles.sectionCard}>
               <Text style={styles.emptyText}>
-                No campaigns yet. Campaigns are created for verified dumping sites.
+                No campaigns yet. A campaign opens once a moderator verifies a reported site.
               </Text>
             </View>
           )}

@@ -18,6 +18,18 @@ import { getStorage } from "firebase-admin/storage";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { runWith } from "firebase-functions/v1";
 import {
+  onDocumentCreated,
+  onDocumentUpdated,
+} from "firebase-functions/v2/firestore";
+import {
+  canTransition,
+  isCampaignStatus,
+  reachesGoal,
+  statusChangeMessage,
+  type CampaignStatus,
+} from "./lifecycle";
+import { isExpoPushToken, sendPushMessages } from "./push";
+import {
   amountsMatch,
   buildPaymentRequest,
   checkoutPage,
@@ -46,9 +58,12 @@ const HOUR = 60 * 60 * 1000;
 const MAX_REPORT_IMAGE_BYTES = 10 * 1024 * 1024;
 // Pledges are promises to pay, not payments; this cap stops absurd totals.
 const MAX_PLEDGE_AMOUNT = 50_000;
-// Funding goal for the campaign created with each new report. Moderators can
-// change it on the campaign document.
+// Funding goal for the campaign created when a report is verified. Moderators
+// can choose another goal when verifying.
 const DEFAULT_CAMPAIGN_GOAL = 5_000;
+const MAX_CAMPAIGN_GOAL = 1_000_000;
+// Shown instead of a name for people who turned off "Public profile".
+const ANONYMOUS_NAME = "Community member";
 
 app.use(cors({ origin: true, methods: ["POST", "OPTIONS"] }));
 app.use(express.json({ limit: "1mb" }));
@@ -229,8 +244,17 @@ function authorNameOf(user: DecodedIdToken): string {
   return (
     (typeof user.name === "string" && user.name.trim()) ||
     user.email?.split("@")[0] ||
-    "Community member"
+    ANONYMOUS_NAME
   );
+}
+
+// The name shown on a new post or comment: the user's name, unless they turned
+// off "Public profile" in Privacy & Security.
+async function publicAuthorNameOf(user: DecodedIdToken): Promise<string> {
+  const profile = await db.collection("users").doc(user.uid).get();
+  return profile.get("preferences.publicProfile") === false
+    ? ANONYMOUS_NAME
+    : authorNameOf(user);
 }
 
 function optionalCoordinate(
@@ -282,6 +306,37 @@ function downloadUrl(path: string, token: string): string {
 
 function responseCreatedAt(timestamp: Timestamp): string {
   return timestamp.toDate().toISOString();
+}
+
+// Marks an open campaign as funded once this pledge or payment meets its goal,
+// and moves its report along with it. Returns the fields to merge into the
+// campaign update.
+function fundedUpdate(
+  transaction: FirebaseFirestore.Transaction,
+  campaign: FirebaseFirestore.DocumentSnapshot,
+  amount: number,
+  now: Timestamp,
+): { status?: CampaignStatus; fundedAt?: Timestamp } {
+  const pledged = campaign.get("pledgedAmount");
+  const goal = campaign.get("goalAmount");
+  if (
+    campaign.get("status") !== "funding" ||
+    !reachesGoal(
+      typeof pledged === "number" ? pledged : 0,
+      amount,
+      typeof goal === "number" ? goal : 0,
+    )
+  ) {
+    return {};
+  }
+  const siteId = campaign.get("siteId");
+  if (typeof siteId === "string" && siteId) {
+    transaction.update(db.collection("reports").doc(siteId), {
+      status: "funded",
+      updatedAt: now,
+    });
+  }
+  return { status: "funded", fundedAt: now };
 }
 
 app.post(
@@ -360,26 +415,9 @@ app.post(
 
     try {
       const batch = db.batch();
-      batch.create(reference, { ...report, campaignId: reference.id });
-      // Every reported site gets a cleanup campaign that is open for pledges
-      // straight away. It shares the report's ID and public photo.
-      batch.create(db.collection("campaigns").doc(reference.id), {
-        title: siteName ? `${siteName} Cleanup` : `${wasteType} Site Cleanup`,
-        description,
-        location: siteName ?? null,
-        latitude,
-        longitude,
-        imageUrl: report.imageUrl,
-        siteId: reference.id,
-        wasteType,
-        goalAmount: DEFAULT_CAMPAIGN_GOAL,
-        pledgedAmount: 0,
-        pledgeCount: 0,
-        currency: "ZAR",
-        status: "funding",
-        createdAt,
-        updatedAt: createdAt,
-      });
+      // The cleanup campaign is created when a moderator verifies the report
+      // (POST /admin/reports/:reportId/verify), not before.
+      batch.create(reference, { ...report, campaignId: null });
       // Who reported what is private: only the server and the reporter can see it.
       batch.create(db.collection("reportOwners").doc(reference.id), {
         reportId: reference.id,
@@ -417,7 +455,7 @@ app.post(
 
     response.status(201).json({
       id: reference.id,
-      campaignId: reference.id,
+      campaignId: null,
       ...report,
       createdAt: responseCreatedAt(createdAt),
     });
@@ -442,7 +480,7 @@ app.post(
       throw new HttpError(400, "category must be Cleanup, Tips, or Question.");
     }
 
-    const authorName = authorNameOf(user);
+    const authorName = await publicAuthorNameOf(user);
     const createdAt = Timestamp.now();
     const post = {
       body: text,
@@ -532,7 +570,7 @@ app.post(
     const comment = {
       body: text,
       authorId: user.uid,
-      authorName: authorNameOf(user),
+      authorName: await publicAuthorNameOf(user),
       createdAt,
     };
 
@@ -613,6 +651,7 @@ app.post(
       transaction.update(campaignReference, {
         pledgedAmount: FieldValue.increment(amount),
         pledgeCount: FieldValue.increment(1),
+        ...fundedUpdate(transaction, campaign, amount, createdAt),
         updatedAt: createdAt,
       });
       const campaignTitle = campaign.get("title");
@@ -800,15 +839,21 @@ async function settlePayment(
       paymentId,
       createdAt: now,
     };
+    // A payment can finish after the campaign closed or was cancelled. It is
+    // still counted, and flagged so a moderator refunds it if it was cancelled.
+    const refundDue = campaign.exists && campaign.get("status") === "cancelled";
     if (campaign.exists) {
       transaction.set(
         campaignReference.collection("contributions").doc(paymentId),
-        { ...contribution, userId },
+        { ...contribution, userId, ...(refundDue ? { refundStatus: "due" } : {}) },
       );
       transaction.update(campaignReference, {
         pledgedAmount: FieldValue.increment(amount),
         pledgeCount: FieldValue.increment(1),
         paidAmount: FieldValue.increment(amount),
+        ...(campaign.get("status") === "funding"
+          ? fundedUpdate(transaction, campaign, amount, now)
+          : {}),
         updatedAt: now,
       });
     }
@@ -832,6 +877,7 @@ async function settlePayment(
       ...common,
       status: "complete",
       paidAt: now,
+      ...(refundDue ? { refundStatus: "due" } : {}),
     });
     return "complete";
   });
@@ -1085,10 +1131,10 @@ app.post(
 // ---------------------------------------------------------------------------
 // Moderation: reporting posts and comments, and blocking other users.
 //
-// Reports go to contentReports, which only the Admin SDK can read. Moderators
-// review open reports in the Firebase console. Content reported by
-// AUTO_HIDE_REPORT_COUNT different people is hidden straight away; a moderator
-// can show it again by setting `hidden` to false.
+// Reports go to contentReports, which only moderators can read. They review
+// open reports in the app (Moderator tools) and act on them through
+// POST /admin/moderation/content. Content reported by AUTO_HIDE_REPORT_COUNT
+// different people is hidden straight away until a moderator decides.
 
 const CONTENT_REPORT_REASONS = [
   "Spam",
@@ -1400,6 +1446,385 @@ app.post(
   }),
 );
 
+// ---------------------------------------------------------------------------
+// Moderators
+//
+// A moderator is a user whose users/{uid} document has Type: "admin" (set in
+// the Firebase console; users cannot set it themselves), or whose ID token has
+// the custom claim admin: true. The in-app Admin screen uses these endpoints.
+
+async function isAdminUser(user: DecodedIdToken): Promise<boolean> {
+  if (user.admin === true) return true;
+  const profile = await db.collection("users").doc(user.uid).get();
+  return profile.get("Type") === "admin";
+}
+
+const requireAdmin: RequestHandler = (request, response, next) => {
+  const user = getAuthenticatedUser(request);
+  isAdminUser(user)
+    .then((isAdmin) => {
+      if (!isAdmin) {
+        response.status(403).json({ error: "Only moderators can do this." });
+        return;
+      }
+      next();
+    })
+    .catch(next);
+};
+
+const adminRoute = [verifyAppCheck, authenticate, requireAdmin];
+
+async function reporterIdOf(reportId: string): Promise<string | null> {
+  const owner = await db.collection("reportOwners").doc(reportId).get();
+  const reporterId = owner.get("reporterId");
+  return typeof reporterId === "string" ? reporterId : null;
+}
+
+function optionalGoal(value: unknown): number {
+  if (value === undefined || value === null) return DEFAULT_CAMPAIGN_GOAL;
+  return requireWholeRandAmount(value, MAX_CAMPAIGN_GOAL);
+}
+
+// Verifies a report: the site goes public as "funding" and gets its cleanup
+// campaign, which shares the report's ID and photo.
+app.post(
+  "/admin/reports/:reportId/verify",
+  ...adminRoute,
+  asyncHandler(async (request, response) => {
+    const moderator = getAuthenticatedUser(request);
+    const reportId = requireDocumentId(request.params.reportId, "reportId");
+    const body = isRecord(request.body) ? request.body : {};
+    const goalAmount = optionalGoal(body.goalAmount);
+    const customTitle = optionalString(body.title, "title", 120);
+
+    const reportReference = db.collection("reports").doc(reportId);
+    const campaignReference = db.collection("campaigns").doc(reportId);
+    const reporterId = await reporterIdOf(reportId);
+    const now = Timestamp.now();
+
+    await db.runTransaction(async (transaction) => {
+      const [report, campaign] = await Promise.all([
+        transaction.get(reportReference),
+        transaction.get(campaignReference),
+      ]);
+      if (!report.exists) throw new HttpError(404, "Report not found.");
+      if (report.get("status") !== "pending_verification") {
+        throw new HttpError(409, "This report has already been reviewed.");
+      }
+      const siteName = report.get("siteName");
+      const wasteType = report.get("wasteType");
+      const location = report.get("location") ?? {};
+      const title =
+        customTitle ??
+        (typeof siteName === "string" && siteName
+          ? `${siteName} Cleanup`
+          : `${wasteType} Site Cleanup`);
+
+      transaction.update(reportReference, {
+        status: "funding",
+        campaignId: reportId,
+        verifiedAt: now,
+        verifiedBy: moderator.uid,
+        updatedAt: now,
+      });
+      if (!campaign.exists) {
+        transaction.create(campaignReference, {
+          title,
+          description: report.get("description") ?? "",
+          location: typeof siteName === "string" ? siteName : null,
+          latitude: location.latitude ?? null,
+          longitude: location.longitude ?? null,
+          imageUrl: report.get("imageUrl") ?? null,
+          siteId: reportId,
+          wasteType,
+          goalAmount,
+          pledgedAmount: 0,
+          pledgeCount: 0,
+          paidAmount: 0,
+          currency: "ZAR",
+          status: "funding",
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      if (reporterId) {
+        transaction.create(
+          notificationReference(reporterId),
+          notificationData(
+            "Cleanups",
+            `Your report was verified. ${title} is now open for pledges.`,
+            now,
+          ),
+        );
+      }
+    });
+
+    response.status(200).json({ reportId, campaignId: reportId, status: "funding" });
+  }),
+);
+
+// Rejects a report, for example a duplicate or a photo that shows no dumping.
+// The site stays hidden from everyone except the reporter.
+app.post(
+  "/admin/reports/:reportId/reject",
+  ...adminRoute,
+  asyncHandler(async (request, response) => {
+    const moderator = getAuthenticatedUser(request);
+    const reportId = requireDocumentId(request.params.reportId, "reportId");
+    const body = isRecord(request.body) ? request.body : {};
+    const reason = requireString(body.reason, "reason", 300);
+
+    const reportReference = db.collection("reports").doc(reportId);
+    const reporterId = await reporterIdOf(reportId);
+    const now = Timestamp.now();
+
+    await db.runTransaction(async (transaction) => {
+      const report = await transaction.get(reportReference);
+      if (!report.exists) throw new HttpError(404, "Report not found.");
+      if (report.get("status") !== "pending_verification") {
+        throw new HttpError(409, "This report has already been reviewed.");
+      }
+      transaction.update(reportReference, {
+        status: "rejected",
+        rejectionReason: reason,
+        reviewedAt: now,
+        reviewedBy: moderator.uid,
+        updatedAt: now,
+      });
+      if (reporterId) {
+        transaction.create(
+          notificationReference(reporterId),
+          notificationData(
+            "Cleanups",
+            `Your dumping report could not be verified: ${reason}`,
+            now,
+          ),
+        );
+      }
+    });
+
+    response.status(200).json({ reportId, status: "rejected" });
+  }),
+);
+
+// Moves a campaign (and its site) to another stage. Supporters and the
+// reporter are notified by onCampaignStatusChanged below.
+app.post(
+  "/admin/campaigns/:campaignId/status",
+  ...adminRoute,
+  asyncHandler(async (request, response) => {
+    const moderator = getAuthenticatedUser(request);
+    const campaignId = requireDocumentId(request.params.campaignId, "campaignId");
+    const body = isRecord(request.body) ? request.body : {};
+    const status = body.status;
+    if (!isCampaignStatus(status)) {
+      throw new HttpError(400, "status is invalid.");
+    }
+    const note = optionalString(body.note, "note", 300);
+    let scheduledFor: Timestamp | undefined;
+    if (status === "scheduled") {
+      const date = new Date(requireString(body.scheduledFor, "scheduledFor", 40));
+      if (Number.isNaN(date.getTime())) {
+        throw new HttpError(400, "scheduledFor must be a date.");
+      }
+      scheduledFor = Timestamp.fromDate(date);
+    }
+    const goalAmount =
+      body.goalAmount === undefined ? undefined : optionalGoal(body.goalAmount);
+
+    const campaignReference = db.collection("campaigns").doc(campaignId);
+    const now = Timestamp.now();
+
+    await db.runTransaction(async (transaction) => {
+      const campaign = await transaction.get(campaignReference);
+      if (!campaign.exists) throw new HttpError(404, "Campaign not found.");
+      const current = campaign.get("status");
+      if (!canTransition(current, status)) {
+        throw new HttpError(
+          409,
+          `A ${String(current)} campaign can't be moved to ${status}.`,
+        );
+      }
+      transaction.update(campaignReference, {
+        status,
+        statusNote: note ?? null,
+        statusChangedAt: now,
+        statusChangedBy: moderator.uid,
+        ...(goalAmount !== undefined ? { goalAmount } : {}),
+        ...(scheduledFor ? { scheduledFor } : {}),
+        ...(status === "completed" ? { completedAt: now } : {}),
+        ...(status === "cancelled" ? { cancelledAt: now } : {}),
+        updatedAt: now,
+      });
+      const siteId = campaign.get("siteId");
+      if (typeof siteId === "string" && siteId) {
+        transaction.update(db.collection("reports").doc(siteId), {
+          status,
+          updatedAt: now,
+        });
+      }
+    });
+
+    if (status === "cancelled") {
+      await markRefundsDue(campaignId, now);
+    }
+
+    response.status(200).json({ campaignId, status });
+  }),
+);
+
+// Flags every completed payment to a cancelled campaign with refundStatus
+// "due". Refund it in the Ozow merchant dashboard, then record it with
+// POST /admin/payments/:paymentId/refunded.
+async function markRefundsDue(campaignId: string, now: Timestamp): Promise<void> {
+  const payments = await db
+    .collection("payments")
+    .where("campaignId", "==", campaignId)
+    .where("status", "==", "complete")
+    .get();
+  const due = payments.docs.filter((payment) => !payment.get("refundStatus"));
+  for (let start = 0; start < due.length; start += BATCH_SIZE / 4) {
+    const batch = db.batch();
+    for (const payment of due.slice(start, start + BATCH_SIZE / 4)) {
+      batch.update(payment.ref, { refundStatus: "due", updatedAt: now });
+      batch.set(
+        db.collection("campaigns").doc(campaignId).collection("contributions").doc(payment.id),
+        { refundStatus: "due" },
+        { merge: true },
+      );
+      const userId = payment.get("userId");
+      if (typeof userId === "string" && payment.get("userDeleted") !== true) {
+        batch.set(
+          db.collection("users").doc(userId).collection("contributions").doc(payment.id),
+          { refundStatus: "due" },
+          { merge: true },
+        );
+      }
+    }
+    await batch.commit();
+  }
+}
+
+app.post(
+  "/admin/payments/:paymentId/refunded",
+  ...adminRoute,
+  asyncHandler(async (request, response) => {
+    const moderator = getAuthenticatedUser(request);
+    const paymentId = requireDocumentId(request.params.paymentId, "paymentId");
+    const body = isRecord(request.body) ? request.body : {};
+    const refundReference = optionalString(body.reference, "reference", 100);
+    const paymentReference = db.collection("payments").doc(paymentId);
+    const now = Timestamp.now();
+
+    await db.runTransaction(async (transaction) => {
+      const payment = await transaction.get(paymentReference);
+      if (!payment.exists) throw new HttpError(404, "Payment not found.");
+      if (payment.get("refundStatus") !== "due") {
+        throw new HttpError(409, "This payment is not waiting for a refund.");
+      }
+      const refund = {
+        refundStatus: "refunded",
+        refundedAt: now,
+        ...(refundReference ? { refundReference } : {}),
+      };
+      transaction.update(paymentReference, {
+        ...refund,
+        refundedBy: moderator.uid,
+        updatedAt: now,
+      });
+      const campaignId = payment.get("campaignId") as string;
+      transaction.set(
+        db.collection("campaigns").doc(campaignId).collection("contributions").doc(paymentId),
+        refund,
+        { merge: true },
+      );
+      const userId = payment.get("userId") as string;
+      if (payment.get("userDeleted") !== true) {
+        transaction.set(
+          db.collection("users").doc(userId).collection("contributions").doc(paymentId),
+          refund,
+          { merge: true },
+        );
+        transaction.create(
+          notificationReference(userId),
+          notificationData(
+            "Campaigns",
+            `Your R${payment.get("amount")} payment to ${payment.get("campaignTitle")} was refunded.`,
+            now,
+          ),
+        );
+      }
+    });
+
+    response.status(200).json({ paymentId, refundStatus: "refunded" });
+  }),
+);
+
+// Acts on reported community content: hide it, show it again, or dismiss the
+// reports. Every open report about that item is resolved.
+app.post(
+  "/admin/moderation/content",
+  ...adminRoute,
+  asyncHandler(async (request, response) => {
+    const moderator = getAuthenticatedUser(request);
+    const body: unknown = request.body;
+    if (!isRecord(body)) {
+      throw new HttpError(400, "A JSON request body is required.");
+    }
+    const contentType = requireString(body.contentType, "contentType", 10);
+    if (contentType !== "post" && contentType !== "comment") {
+      throw new HttpError(400, "contentType must be post or comment.");
+    }
+    const postId = requireDocumentId(body.postId, "postId");
+    const commentId =
+      contentType === "comment"
+        ? requireDocumentId(body.commentId, "commentId")
+        : undefined;
+    const action = requireString(body.action, "action", 10);
+    if (!["hide", "restore", "dismiss"].includes(action)) {
+      throw new HttpError(400, "action must be hide, restore or dismiss.");
+    }
+
+    const postReference = db.collection("communityPosts").doc(postId);
+    const contentReference = commentId
+      ? postReference.collection("comments").doc(commentId)
+      : postReference;
+    const now = Timestamp.now();
+
+    const [openReports, content] = await Promise.all([
+      db
+        .collection("contentReports")
+        .where("postId", "==", postId)
+        .where("status", "==", "open")
+        .get(),
+      contentReference.get(),
+    ]);
+    const matching = openReports.docs.filter(
+      (report) => (report.get("commentId") ?? undefined) === commentId,
+    );
+
+    const batch = db.batch();
+    if (content.exists && action !== "dismiss") {
+      batch.update(contentReference, {
+        hidden: action === "hide",
+        moderatedAt: now,
+        moderatedBy: moderator.uid,
+      });
+    }
+    for (const report of matching) {
+      batch.update(report.ref, {
+        status: "resolved",
+        resolution: action,
+        resolvedAt: now,
+        resolvedBy: moderator.uid,
+      });
+    }
+    await batch.commit();
+
+    response.status(200).json({ resolved: matching.length, action });
+  }),
+);
+
 app.use((_request, response) => {
   response.status(404).json({ error: "Endpoint not found." });
 });
@@ -1433,3 +1858,126 @@ app.use(handleError);
 export const api = runWith({
   secrets: [ozowPrivateKey, ozowApiKey],
 }).https.onRequest(app);
+
+// ---------------------------------------------------------------------------
+// Background triggers
+
+// Tells everyone who pledged or paid, and the reporter, when a campaign moves
+// to a new stage, whether a moderator moved it or it reached its goal.
+export const onCampaignStatusChanged = onDocumentUpdated(
+  "campaigns/{campaignId}",
+  async (event) => {
+    const before = event.data?.before;
+    const after = event.data?.after;
+    if (!before || !after) return;
+    const status = after.get("status");
+    if (status === before.get("status") || !isCampaignStatus(status)) return;
+
+    const contributions = await after.ref.collection("contributions").get();
+    const recipients = new Set<string>();
+    for (const contribution of contributions.docs) {
+      const userId = contribution.get("userId");
+      if (typeof userId === "string") recipients.add(userId);
+    }
+    const siteId = after.get("siteId");
+    if (typeof siteId === "string" && siteId) {
+      const reporterId = await reporterIdOf(siteId);
+      if (reporterId) recipients.add(reporterId);
+    }
+
+    const title = after.get("title");
+    const note = after.get("statusNote");
+    const message = statusChangeMessage(
+      status,
+      typeof title === "string" ? title : "The campaign",
+      typeof note === "string" && note ? note : undefined,
+    );
+    const category =
+      status === "completed" || status === "scheduled" ? "Cleanups" : "Campaigns";
+    const createdAt = Timestamp.now();
+    const userIds = [...recipients];
+    for (let start = 0; start < userIds.length; start += BATCH_SIZE) {
+      const batch = db.batch();
+      for (const userId of userIds.slice(start, start + BATCH_SIZE)) {
+        batch.create(
+          notificationReference(userId),
+          notificationData(category, message, createdAt),
+        );
+      }
+      await batch.commit();
+    }
+  },
+);
+
+// Sends each new in-app notification as a push notification to the user's
+// devices, if they turned on "Report and campaign alerts".
+export const onNotificationCreated = onDocumentCreated(
+  "users/{userId}/notifications/{notificationId}",
+  async (event) => {
+    const title = event.data?.get("title");
+    if (typeof title !== "string") return;
+    const userReference = db.collection("users").doc(event.params.userId);
+    const profile = await userReference.get();
+    if (profile.get("preferences.activityAlerts") !== true) return;
+
+    const tokens = await userReference.collection("pushTokens").get();
+    const messages = tokens.docs.flatMap((token) => {
+      const value = token.get("token");
+      return isExpoPushToken(value)
+        ? [
+            {
+              to: value,
+              title: "CleanMyStreet",
+              body: title,
+              channelId: "activity-alerts",
+              sound: "default" as const,
+              data: { url: "/notifications" },
+            },
+          ]
+        : [];
+    });
+    if (messages.length === 0) return;
+
+    const unregistered = new Set(await sendPushMessages(messages));
+    const stale = tokens.docs.filter((token) =>
+      unregistered.has(token.get("token")),
+    );
+    await deleteDocuments(stale.map((token) => token.ref));
+  },
+);
+
+// Keeps the name on a user's posts and comments in line with their profile:
+// their current name, or "Community member" when "Public profile" is off.
+export const onProfileUpdated = onDocumentUpdated(
+  "users/{userId}",
+  async (event) => {
+    const before = event.data?.before;
+    const after = event.data?.after;
+    if (!before || !after) return;
+    const nameOf = (profile: FirebaseFirestore.DocumentSnapshot) => {
+      if (profile.get("preferences.publicProfile") === false) {
+        return ANONYMOUS_NAME;
+      }
+      const fullName = profile.get("fullName");
+      return typeof fullName === "string" && fullName.trim()
+        ? fullName.trim()
+        : null;
+    };
+    const name = nameOf(after);
+    if (!name || name === nameOf(before)) return;
+
+    const userId = event.params.userId;
+    const [posts, comments] = await Promise.all([
+      db.collection("communityPosts").where("authorId", "==", userId).get(),
+      db.collectionGroup("comments").where("authorId", "==", userId).get(),
+    ]);
+    const references = [...posts.docs, ...comments.docs].map((item) => item.ref);
+    for (let start = 0; start < references.length; start += BATCH_SIZE) {
+      const batch = db.batch();
+      for (const reference of references.slice(start, start + BATCH_SIZE)) {
+        batch.update(reference, { authorName: name });
+      }
+      await batch.commit();
+    }
+  },
+);

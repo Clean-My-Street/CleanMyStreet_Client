@@ -20,6 +20,8 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { SearchBar } from "../components/SearchBar";
+import { matchesSearch } from "../utils/search";
 import { ProfileNavButton } from "../components/ProfileNavButton";
 import {
   isGooglePlacesConfigured,
@@ -82,6 +84,7 @@ export default function News(): JSX.Element {
   const listRef = useRef<ScrollView>(null);
 
   const [activeFilter, setActiveFilter] = useState<Filter>("All");
+  const [search, setSearch] = useState("");
   const [articles, setArticles] = useState<NewsArticle[]>([]);
   const [sites, setSites] = useState<ReportedSite[]>([]);
   const [isArticlesLoading, setIsArticlesLoading] = useState(true);
@@ -285,7 +288,7 @@ export default function News(): JSX.Element {
     (first, second) =>
       second.publishedAt.getTime() - first.publishedAt.getTime(),
   );
-  const filteredItems =
+  const filteredByCategory =
     activeFilter === "All"
       ? allItems
       : activeFilter === "Local News"
@@ -300,6 +303,9 @@ export default function News(): JSX.Element {
                 ...siteItems,
               ]
               : newsItems.filter((item) => item.category === activeFilter);
+  const filteredItems = filteredByCategory.filter((item) =>
+    matchesSearch(search, item.title, item.story, item.category),
+  );
   const showNearbyFacilities =
     activeFilter === "All" || activeFilter === "Nearby Facilities";
 
@@ -467,6 +473,12 @@ export default function News(): JSX.Element {
 
             <Text style={styles.brandName}>News And Sites</Text>
           </View>
+
+          <SearchBar
+            value={search}
+            onChangeText={setSearch}
+            placeholder="Search news and sites"
+          />
 
           {/* Filters */}
           <ScrollView

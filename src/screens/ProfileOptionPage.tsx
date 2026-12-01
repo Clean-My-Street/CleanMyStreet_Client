@@ -552,7 +552,7 @@ function SettingsContent({
       <Text style={styles.sectionTitle}>App preferences</Text>
       <PreferenceRow
         title="Location services"
-        detail="Use your location to show nearby cleanup sites"
+        detail="Use your location to show how far away cleanup sites are. Reporting a site always asks for your GPS location."
         value={preferences.locationServices}
         onChange={(value) => updatePreference("locationServices", value)}
         disabled={disabled || Boolean(error)}
@@ -611,27 +611,13 @@ function PrivacyContent({
         </View>
       )}
       <PreferenceRow
-        title="Public profile"
-        detail="Allow community members to find your profile"
+        title="Show my name in Community"
+        detail="When off, your posts and comments show “Community member” instead of your name"
         value={preferences.publicProfile}
         onChange={(value) => updatePreference("publicProfile", value)}
         disabled={disabled || Boolean(error)}
       />
-      <PreferenceRow
-        title="Share activity"
-        detail="Show your cleanup activity on your profile"
-        value={preferences.activitySharing}
-        onChange={(value) => updatePreference("activitySharing", value)}
-        disabled={disabled || Boolean(error)}
-      />
       <Text style={styles.sectionTitle}>Account security</Text>
-      <PreferenceRow
-        title="Two-step verification"
-        detail="Add an extra step when signing in"
-        value={preferences.twoStepVerification}
-        onChange={(value) => updatePreference("twoStepVerification", value)}
-        disabled={disabled || Boolean(error)}
-      />
       <View style={styles.securityTip}>
         <View style={styles.securityIcon}>
           <FontAwesomeIcon

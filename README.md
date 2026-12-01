@@ -1,20 +1,32 @@
-# Welcome to your CleanMyStreet_Client app 👋
+# CleanMyStreet
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+CleanMyStreet lets South Africans report illegal dumping, fund the cleanup of
+verified sites, and talk to their neighbours about it. It is an Expo (SDK 57)
+app for iOS, Android and web, backed by Firebase (Auth, Firestore, Storage,
+Cloud Functions) with Ozow instant-EFT payments.
 
 ## Get started
 
-1. Install dependencies
+```bash
+npm install
+npm --prefix functions install
+npx expo start
+```
 
-   ```bash
-   npm install
-   ```
+Push notifications, Sentry and maps need a development build
+(`npx expo run:android` / `npx expo run:ios` or an EAS build); Expo Go falls
+back to in-app alerts. Copy `.env_example` to `.env` for optional keys.
 
-2. Start the app
+| Command | What it does |
+| --- | --- |
+| `npm test` | Unit tests for the app's pure helpers (Node 22.18+) |
+| `npm run typecheck` | TypeScript check of the app |
+| `npm --prefix functions test` | Unit tests for the campaign lifecycle and push sending |
+| `npm --prefix functions run build` | Compiles the Cloud Functions |
+| `npm run legal:build` | Builds the public privacy and terms pages |
 
-   ```bash
-   npx expo start
-   ```
+GitHub Actions (`.github/workflows/ci.yml`) runs all of these on every pull
+request.
 
 ## Firebase write API
 
@@ -42,15 +54,65 @@ a different project or region. The default is
 | `POST /moderation/reports` | `{ "contentType": "post" \| "comment", "postId": "...", "commentId": "...", "reason": "Spam" }` | `contentReports/{contentKey}_{userId}` |
 | `POST /moderation/blocks/{userId}` | `{ "name": "..." }` (toggles the block) | `users/{userId}/blockedUsers/{blockedUserId}` |
 | `POST /account/delete` | none; the user must have signed in within 5 minutes | deletes the account (see below) |
+| `POST /admin/reports/{reportId}/verify` | `{ "goalAmount": 5000, "title": "..." }` (both optional) | moderators only; report → `funding`, creates `campaigns/{reportId}` |
+| `POST /admin/reports/{reportId}/reject` | `{ "reason": "..." }` | moderators only; report → `rejected` |
+| `POST /admin/campaigns/{campaignId}/status` | `{ "status": "funded" \| "funding" \| "scheduled" \| "completed" \| "cancelled", "note": "...", "scheduledFor": "ISO date" }` | moderators only |
+| `POST /admin/payments/{paymentId}/refunded` | `{ "reference": "..." }` | moderators only; records a refund made in Ozow |
+| `POST /admin/moderation/content` | `{ "contentType", "postId", "commentId", "action": "hide" \| "restore" \| "dismiss" }` | moderators only; resolves open reports |
+
+### Report and campaign lifecycle
+
+```
+report:   pending_verification ─┬─ verify ─▶ funding ─▶ funded ─▶ scheduled ─▶ completed
+                                └─ reject ─▶ rejected   (any open stage) ─▶ cancelled
+```
+
+- A new report is `pending_verification`. It shows on Sites as "Awaiting
+  review" but has no campaign, so nobody can pledge to an unchecked site.
+- A moderator verifies it (choosing the funding goal, R5,000 by default). That
+  creates `campaigns/{reportId}` with status `funding` and moves the report
+  to `funding`. Rejected reports are hidden from everyone but the reporter.
+- When pledges plus payments reach the goal, the campaign and report become
+  `funded` automatically and stop taking pledges. A moderator can reopen
+  funding (for example after raising the goal).
+- A moderator schedules the cleanup with a date once a contractor or
+  volunteer group is booked, then marks it `completed`.
+- Cancelling an open campaign flags every completed Ozow payment to it with
+  `refundStatus: "due"`. Refund each in the Ozow merchant dashboard, then
+  record it in Moderator tools › Refunds; the supporter is notified.
+- The campaign and its report always share a status. The
+  `onCampaignStatusChanged` trigger notifies everyone who pledged or paid, and
+  the reporter, at each step.
+
+`campaignId` is `null` in the `POST /reports` response; the app tells the
+reporter their report will be checked first.
+
+### Moderators
+
+Give someone moderator rights by setting `Type: "admin"` on their
+`users/{uid}` document in the Firebase console (users can't set it
+themselves), or with the custom claim `admin: true`. Moderators see
+**Moderator tools** on their Profile, with four tabs:
+
+- **Reports**: photo, location and description of each pending report; verify
+  with a goal or reject with a reason.
+- **Campaigns**: mark funded, reopen, schedule with a date, mark cleaned or
+  cancel, with an optional note that is sent to supporters.
+- **Content**: reported posts and comments grouped by item; hide, keep
+  visible or dismiss. This is where the Terms' 24-hour review promise is kept.
+- **Refunds**: payments to cancelled campaigns still to be refunded.
+
+News articles are still added in the Firebase console (see below); the
+`newsArticles` rules already let moderators write them.
+
 
 ### Moderation
 
 Users can report any post or comment and block any user from the ⋯ menu in
 Community. Reports land in the server-only `contentReports` collection with
-`status: "open"`; review them in the Firebase console. Content reported by three
-different people gets `hidden: true` and disappears from the app straight away.
-To act on a report, set the post or comment's `hidden` to `true` (or `false` to
-restore it) and the report's `status` to `resolved`. The Terms of Service
+`status: "open"`; moderators review them in Moderator tools › Content. Content
+reported by three different people gets `hidden: true` and disappears from the
+app straight away until a moderator decides. The Terms of Service
 promise a review within 24 hours, which App Store review requires.
 
 ### Account deletion
@@ -68,13 +130,16 @@ a collection-group index on `comments.authorId`.
 
 The text lives in `src/constants/legal.ts` and is shown at `/legal?doc=privacy`
 and `/legal?doc=terms`, which work signed in or out. Fill in the operator name
-and contact email there before release, and publish the same text at a public
-URL for the store listings.
+and contact email there before release. `npm run legal:build` then writes the
+same text to `public/privacy.html` and `public/terms.html` (it refuses while
+the placeholders remain), and `firebase deploy --only hosting` publishes them
+at `https://cleanmystreetapp.web.app/privacy` and `/terms` for the store
+listings. When the text changes materially, bump `LEGAL_VERSION`: signed-in
+users whose `termsVersion` is older see a banner on Home until they accept.
 
 Report submission requires a description, supported waste type, GPS coordinates,
-and a photo URL/path; `siteName` is optional. Each new report also creates a
-campaign at `campaigns/{reportId}` with status `funding` and a R5,000 goal, so
-the site appears on Home ready for pledges. Pledges are also copied to
+and a photo URL/path; `siteName` is optional. Its campaign is created when a
+moderator verifies it (see the lifecycle above). Pledges are also copied to
 `users/{userId}/contributions` for the My Activity screen. The app uploads report photos to
 `reports/{reporterId}/{reportId}.jpg` in Firebase Storage before creating the
 Firestore document. Firestore report documents include `description`,
@@ -115,18 +180,66 @@ Google Maps and Places, while `GOOGLE_MAPS_API_KEY` configures the native map
 and is a fallback for Places. These are client-side keys; use a dedicated,
 API-restricted key with billing and quota limits, and do not commit real keys.
 
-In-app notifications live in `users/{userId}/notifications`. The API writes one
-when a report is submitted and when a pledge is recorded; users can only change
-a notification's `read` field.
+In-app notifications live in `users/{userId}/notifications`. The API writes
+them when a report is submitted, verified or rejected, when a pledge or payment
+is recorded, when a refund is made, and (through `onCampaignStatusChanged`)
+when a campaign changes stage. Users can only change a notification's `read`
+field.
 
-The app uses local notifications only (`expo-notifications`); there are no push
-tokens or server-sent pushes. Both settings are off until the user turns them
-on and grants permission:
+Notifications reach devices in two ways, both off until the user turns them on
+in Settings and grants permission:
 
-- **Report and campaign alerts** show a device notification when a new entry
-  appears in `users/{userId}/notifications`. They only fire while the app is
-  open or recently backgrounded, because nothing wakes a closed app.
-- **Cleanup reminders** schedule a weekly notification for Saturday 08:00. Direct messages in Community are hidden until
+- **Report and campaign alerts** are push notifications. With the setting on,
+  the app stores the device's Expo push token at
+  `users/{userId}/pushTokens/{token}`, and the `onNotificationCreated` trigger
+  sends each new notification through Expo's push service, even while the app
+  is closed. Tapping one opens Notifications. Tokens Expo reports as no longer
+  registered are deleted; signing out removes the device's token. Where push
+  isn't available (web, simulators, Expo Go), the app falls back to showing new
+  notifications locally while it is open. If you turn on "Enhanced security for
+  push notifications" in Expo, set `EXPO_ACCESS_TOKEN` for the functions.
+- **Cleanup reminders** schedule a local weekly notification for Saturday 08:00.
+
+### Privacy settings
+
+- **Show my name in Community** (`preferences.publicProfile`): when off, new
+  posts and comments are stored with the name "Community member", and the
+  `onProfileUpdated` trigger renames the user's existing ones. Changing your
+  name in Edit Profile updates them the same way.
+- **Location services** (`preferences.locationServices`, on by default): when
+  off, Home and Sites never read the device location or ask for permission.
+  Reporting a site still asks for GPS, since a report needs it.
+
+### Sign-in and email
+
+The sign-in screen has **Forgot password?**, which sends Firebase's reset
+email. New accounts get a verification email; until it's confirmed, Profile
+shows a banner to resend it, and the green check by the avatar only appears
+for verified addresses. Changing your email in Edit Profile uses
+`verifyBeforeUpdateEmail`, so the change only happens once the new address is
+confirmed.
+
+### Crash reporting and App Check
+
+- Set `EXPO_PUBLIC_SENTRY_DSN` to send crashes and errors to Sentry
+  (`src/services/errorReporting.ts`); without it nothing is sent. Reports carry
+  the user ID only, no name, email or IP. For readable stack traces in release
+  builds, also set `SENTRY_ORG`, `SENTRY_PROJECT` and `SENTRY_AUTH_TOKEN` in
+  EAS. The root layout's `ErrorBoundary` shows a "Try again" screen instead of
+  a blank app.
+- App Check (`src/services/appCheck.ts`) runs on the web build when
+  `EXPO_PUBLIC_RECAPTCHA_ENTERPRISE_SITE_KEY` is set, and the API client sends
+  its token. iOS and Android need `@react-native-firebase/app-check` with the
+  project's `google-services.json` and `GoogleService-Info.plist`; until then
+  leave `ENFORCE_APP_CHECK` off for the functions.
+
+### Search
+
+Sites, News And Sites, and Community each have a search box that matches every
+word typed against names, descriptions, categories and authors, ignoring case
+and accents (`src/utils/search.ts`).
+
+Direct messages in Community are hidden until
 conversations have a backend. The report flow requires camera and foreground-location
 permissions. Its Firebase Storage rules allow signed-in users to upload images
 under their own report folder, and allow signed-in users to read report photos.
@@ -143,19 +256,11 @@ report workflow, including photo upload and submission, is coordinated by
 helpers directly.
 
 User settings and privacy preferences are stored in the signed-in user's
-`users/{userId}.preferences` map. Saved sites and campaigns are stored in
+`users/{userId}.preferences` map (`activityAlerts`, `cleanupReminders`,
+`locationServices`, `publicProfile`). Saved sites and campaigns are stored in
 `users/{userId}/savedItems/{type}_{itemId}`. Deploy `firestore.rules` before
 using those features; the rules restrict profile and saved-item access to the
 owning authenticated user.
-
-In the output, you'll find options to open the app in a
-
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
-
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
 
 ## Ozow payments
 
@@ -182,34 +287,3 @@ recorded once: the API adds it to the campaign's `pledgedAmount`,
 and `users/{uid}/contributions/{paymentId}` with status `paid`, and sends an
 in-app notification. If the amount doesn't match, the payment is flagged
 `needsReview` and not counted. Users can read only their own `payments` documents.
-
-
-## Get a fresh project
-
-When you're ready, run:
-
-```bash
-npm run reset-project
-```
-
-This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
-
-### Other setup steps
-
-- To set up ESLint for linting, run `npx expo lint`, or follow our guide on ["Using ESLint and Prettier"](https://docs.expo.dev/guides/using-eslint/)
-- If you'd like to set up unit testing, follow our guide on ["Unit Testing with Jest"](https://docs.expo.dev/develop/unit-testing/)
-- Learn more about the TypeScript setup in this template in our guide on ["Using TypeScript"](https://docs.expo.dev/guides/typescript/)
-
-## Learn more
-
-To learn more about developing your project with Expo, look at the following resources:
-
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
-
-## Join the community
-
-Join our community of developers creating universal apps.
-
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.

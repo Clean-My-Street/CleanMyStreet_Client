@@ -22,6 +22,8 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { SearchBar } from "../components/SearchBar";
+import { matchesSearch } from "../utils/search";
 import {
   ContentActionsSheet,
   type ContentActionsTarget,
@@ -68,6 +70,7 @@ export default function Community({
       "",
   );
   const [activeFilter, setActiveFilter] = useState<Filter>("All");
+  const [search, setSearch] = useState("");
   const [posts, setPosts] = useState<FeedPost[]>([]);
   const [isLoadingPosts, setIsLoadingPosts] = useState(true);
   const [postsError, setPostsError] = useState<string | null>(null);
@@ -121,9 +124,10 @@ export default function Community({
       posts.filter(
         (post) =>
           !blockedIds.has(post.authorId) &&
-          (activeFilter === "All" || post.category === activeFilter),
+          (activeFilter === "All" || post.category === activeFilter) &&
+          matchesSearch(search, post.body, post.authorName, post.category),
       ),
-    [activeFilter, blockedIds, posts],
+    [activeFilter, blockedIds, posts, search],
   );
 
   const publishPost = async () => {
@@ -209,6 +213,14 @@ export default function Community({
             )}
           </View>
         )}
+
+        <View style={styles.searchRow}>
+          <SearchBar
+            value={search}
+            onChangeText={setSearch}
+            placeholder="Search posts"
+          />
+        </View>
 
         {/* Direct messages are hidden until conversations have a backend. */}
         <View style={styles.filterRow}>
@@ -333,9 +345,11 @@ export default function Community({
           {!isLoadingPosts && !postsError && visiblePosts.length === 0 && (
             <View style={styles.feedStatus}>
               <Text style={styles.feedStatusTitle}>
-                {activeFilter === "All"
-                  ? "No posts yet"
-                  : `No ${activeFilter} posts yet`}
+                {search.trim()
+                  ? "No posts match your search"
+                  : activeFilter === "All"
+                    ? "No posts yet"
+                    : `No ${activeFilter} posts yet`}
               </Text>
               <Text style={styles.feedStatusText}>
                 Be the first to share something with your neighbours.
@@ -607,6 +621,7 @@ function Avatar({ initials }: { initials: string }): JSX.Element {
 }
 
 const styles = StyleSheet.create({
+  searchRow: { paddingHorizontal: 16 },
   moreButton: { marginLeft: 8, padding: 2 },
   commentRow: { flexDirection: "row", alignItems: "flex-start", gap: 8 },
   commentTextFlex: { flex: 1 },

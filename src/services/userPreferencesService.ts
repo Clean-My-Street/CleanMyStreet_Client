@@ -10,10 +10,11 @@ import { db } from "./firebase";
 export type UserPreferences = {
   activityAlerts: boolean;
   cleanupReminders: boolean;
+  // Use the device's location to sort and measure nearby sites.
   locationServices: boolean;
+  // Show the user's name on their community posts and comments; when off
+  // they appear as "Community member" (applied by the server).
   publicProfile: boolean;
-  activitySharing: boolean;
-  twoStepVerification: boolean;
 };
 
 export type UserPreferenceKey = keyof UserPreferences;
@@ -22,10 +23,10 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   // Local notifications are off until the user opts in, since they need permission.
   activityAlerts: false,
   cleanupReminders: false,
-  locationServices: false,
+  // On by default: the operating system still asks for location permission
+  // before anything is read.
+  locationServices: true,
   publicProfile: true,
-  activitySharing: false,
-  twoStepVerification: false,
 };
 
 export function subscribeUserPreferences(

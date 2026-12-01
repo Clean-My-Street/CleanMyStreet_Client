@@ -8,8 +8,8 @@
 // When either document changes materially, update LEGAL_VERSION and
 // LEGAL_EFFECTIVE_DATE. New sign-ups record the version they agreed to.
 
-export const LEGAL_VERSION = "2026-11-30";
-export const LEGAL_EFFECTIVE_DATE = "30 November 2026";
+export const LEGAL_VERSION = "2026-12-01";
+export const LEGAL_EFFECTIVE_DATE = "1 December 2026";
 
 // The person or organisation responsible for CleanMyStreet (the "responsible
 // party" under POPIA) and where people can reach them about privacy, content
@@ -50,7 +50,8 @@ export const LEGAL_DOCUMENTS: Record<LegalDocumentId, LegalDocument> = {
           "Community activity: your posts, comments and likes, people you block, and any content you report to us.",
           "Campaigns and payments: your pledges, and for payments the amount, the campaign, the payment status and Ozow's transaction reference. You pay inside Ozow's own pages; we never receive your bank login details or account numbers.",
           "Your settings and saved items: notification and privacy preferences, and the sites and campaigns you save.",
-          "Your device location: used while you use the app to show nearby sites and waste facilities. It is not stored on your profile.",
+          "Your device location: used while you use the app to show nearby sites and waste facilities, unless you turn off Location services in Settings. It is not stored on your profile.",
+          "Device and diagnostics: if you turn on report and campaign alerts, a push notification token for your device so we can send them. If the app crashes, a crash report with the error, your device model and operating system, and your anonymous user ID (not your name or email).",
         ],
       },
       {
@@ -64,7 +65,8 @@ export const LEGAL_DOCUMENTS: Record<LegalDocumentId, LegalDocument> = {
         heading: "What other people can see",
         paragraphs: [
           "Published dumping reports show the photo, location, waste type and description, but not who made them.",
-          "Community posts and comments show your name to other signed-in users.",
+          "Community posts and comments show your name to other signed-in users, unless you turn off \"Show my name in Community\" in Privacy & Security, in which case they show \"Community member\".",
+          "Our moderators can see dumping reports before they are published, content that has been reported, and payment records needed to issue refunds.",
           "Your home address, email, phone number, pledges and payments are never shown to other users.",
         ],
       },
@@ -73,6 +75,7 @@ export const LEGAL_DOCUMENTS: Record<LegalDocumentId, LegalDocument> = {
         paragraphs: [
           "Google Firebase stores our data and runs our servers and sign-in. Its servers may be outside South Africa, including in the United States; Google protects the data under its own data-processing terms.",
           "Ozow processes payments you choose to make.",
+          "Expo (650 Industries) delivers push notifications to your device. Sentry receives crash reports. Both may process data outside South Africa.",
           "When you search for nearby waste facilities, your approximate location is sent to the OpenStreetMap Overpass service and, if enabled, Google Places, to find results near you.",
           "We may also share information when the law requires it, or to protect people's safety.",
         ],
@@ -162,7 +165,9 @@ export const LEGAL_DOCUMENTS: Record<LegalDocumentId, LegalDocument> = {
         heading: "Pledges and payments",
         paragraphs: [
           "A pledge is a statement of support. It is not a payment and does not take money from you.",
+          "A campaign opens for pledges and payments only after a moderator has verified the reported site.",
           "Payments are made through Ozow and go towards the campaign you choose. Funding goals and cleanup timelines are estimates, and we cannot guarantee that a cleanup will happen by a particular date.",
+          "If a campaign is cancelled, we refund payments made to it to the account you paid from, and tell you in the app when the refund has been made.",
           `If you think a payment went wrong, contact us at ${LEGAL_CONTACT_EMAIL}.`,
         ],
       },
