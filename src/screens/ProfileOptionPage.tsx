@@ -1,41 +1,35 @@
 import {
-	faBookmark,
-	faBuildingColumns,
-	faCheck,
-	faCreditCard,
-	faHeart,
-	faHome,
-	faLeaf,
-	faNewspaper,
-	faShieldHalved,
-	faUsers,
-	faXmark
+  faBookmark,
+  faBuildingColumns,
+  faCheck,
+  faCreditCard,
+  faHeart,
+  faHome,
+  faLeaf,
+  faNewspaper,
+  faShieldHalved,
+  faUsers,
+  faXmark
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
 import { useRouter } from "expo-router";
 import { JSX, useEffect, useState } from "react";
 import {
-	ActivityIndicator,
-	Alert,
-	Image,
-	Modal,
-	Pressable,
-	ScrollView,
-	StyleSheet,
-	Switch,
-	Text,
-	TextInput,
-	View,
+  ActivityIndicator,
+  Alert,
+  Image,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ProfileNavButton } from "../components/ProfileNavButton";
 import { useSavedItems } from "../hooks/useSavedItems";
-import {
-  areLocalNotificationsSupported,
-  disableCleanupReminders,
-  enableCleanupReminders,
-  requestNotificationPermission,
-} from "../services/localNotificationService";
 import {
   subscribeUserActivity,
   type UserActivity,
@@ -48,11 +42,16 @@ import {
 } from "../services/communityService";
 import { auth } from "../services/firebase";
 import {
+  areLocalNotificationsSupported,
+  disableCleanupReminders,
+  enableCleanupReminders,
+  requestNotificationPermission,
+} from "../services/localNotificationService";
+import {
   paymentStatusLabel,
   subscribeRecentPayments,
   type Payment,
 } from "../services/paymentService";
-import { formatRelativeTime } from "../utils/formatRelativeTime";
 import type { SavedItem } from "../services/savedItemsService";
 import {
   DEFAULT_USER_PREFERENCES,
@@ -61,6 +60,7 @@ import {
   type UserPreferenceKey,
   type UserPreferences,
 } from "../services/userPreferencesService";
+import { formatRelativeTime } from "../utils/formatRelativeTime";
 
 export type ProfileOption =
   | "activity"

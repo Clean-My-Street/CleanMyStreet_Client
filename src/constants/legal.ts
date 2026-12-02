@@ -39,7 +39,7 @@ export const LEGAL_DOCUMENTS: Record<LegalDocumentId, LegalDocument> = {
       {
         heading: "Who we are",
         paragraphs: [
-          `CleanMyStreet is run by ${LEGAL_OPERATOR_NAME}, the responsible party for your personal information. Contact us at ${LEGAL_CONTACT_EMAIL} with any privacy question or request.`,
+          `CleanMyStreet is run by Clean My Street, the responsible party for your personal information. Contact us at ${LEGAL_CONTACT_EMAIL} with any privacy question or request.`,
         ],
       },
       {
