@@ -1,5 +1,6 @@
 import {
   faComment,
+  faEllipsis,
   faHeart,
   faHouse,
   faNewspaper,
@@ -21,6 +22,10 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  ContentActionsSheet,
+  type ContentActionsTarget,
+} from "../components/ContentActionsSheet";
 import { ProfileNavButton } from "../components/ProfileNavButton";
 import { feedColors as colors } from "../constants/feedColors";
 import {
@@ -32,6 +37,7 @@ import {
 import type { CommunityGroup } from "../services/communityGroupService";
 import {
   initialsOf,
+  subscribeBlockedUsers,
   subscribeCommunityPosts,
   subscribeLikedPostIds,
   subscribePostComments,
@@ -73,6 +79,9 @@ export default function Community({
   const [postCategory, setPostCategory] = useState<Category>("Cleanup");
   const [showCategoryPicker, setShowCategoryPicker] = useState(false);
   const [openPostId, setOpenPostId] = useState<string | null>(null);
+  const [blockedIds, setBlockedIds] = useState<Set<string>>(new Set());
+  const [actionsTarget, setActionsTarget] =
+    useState<ContentActionsTarget | null>(null);
 
   useEffect(() => {
     setIsLoadingPosts(true);
@@ -96,12 +105,25 @@ export default function Community({
     );
   }, [userId]);
 
+  useEffect(() => {
+    if (!userId) return;
+    return subscribeBlockedUsers(
+      userId,
+      (blockedUsers) =>
+        setBlockedIds(new Set(blockedUsers.map((blocked) => blocked.userId))),
+      (error) => console.warn("Could not load blocked users.", error),
+    );
+  }, [userId]);
+
+  // Posts from people the user blocked are left out.
   const visiblePosts = useMemo(
     () =>
-      activeFilter === "All"
-        ? posts
-        : posts.filter((post) => post.category === activeFilter),
-    [activeFilter, posts],
+      posts.filter(
+        (post) =>
+          !blockedIds.has(post.authorId) &&
+          (activeFilter === "All" || post.category === activeFilter),
+      ),
+    [activeFilter, blockedIds, posts],
   );
 
   const publishPost = async () => {
@@ -339,6 +361,27 @@ export default function Community({
                     {post.category}
                   </Text>
                 </View>
+                {post.authorId !== "" && post.authorId !== userId && (
+                  <Pressable
+                    onPress={() =>
+                      setActionsTarget({
+                        content: { contentType: "post", postId: post.id },
+                        authorId: post.authorId,
+                        authorName: post.authorName,
+                      })
+                    }
+                    hitSlop={10}
+                    style={styles.moreButton}
+                    accessibilityRole="button"
+                    accessibilityLabel={`More options for ${post.authorName}'s post`}
+                  >
+                    <FontAwesomeIcon
+                      icon={faEllipsis}
+                      size={14}
+                      color={colors.muted}
+                    />
+                  </Pressable>
+                )}
               </View>
               <Text style={styles.postBody}>{post.body}</Text>
               <View style={styles.postDivider} />
@@ -372,7 +415,14 @@ export default function Community({
                   <Text style={styles.actionCount}>{post.commentCount}</Text>
                 </Pressable>
               </View>
-              {isOpen && <PostComments postId={post.id} />}
+              {isOpen && (
+                <PostComments
+                  postId={post.id}
+                  userId={userId}
+                  blockedIds={blockedIds}
+                  onOpenActions={setActionsTarget}
+                />
+              )}
             </View>
             );
           })}
@@ -416,13 +466,30 @@ export default function Community({
           <ProfileNavButton iconColor={colors.green} />
         </View>
       </View>
+      <ContentActionsSheet
+        target={actionsTarget}
+        isAuthorBlocked={
+          actionsTarget !== null && blockedIds.has(actionsTarget.authorId)
+        }
+        onClose={() => setActionsTarget(null)}
+      />
     </SafeAreaView>
   );
 }
 
 // A post's comments and the box for adding one. Mounted only while the post
 // is open, so the feed doesn't keep a listener per post.
-function PostComments({ postId }: { postId: string }): JSX.Element {
+function PostComments({
+  postId,
+  userId,
+  blockedIds,
+  onOpenActions,
+}: {
+  postId: string;
+  userId?: string;
+  blockedIds: Set<string>;
+  onOpenActions: (target: ContentActionsTarget) => void;
+}): JSX.Element {
   const [comments, setComments] = useState<FeedComment[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -443,6 +510,10 @@ function PostComments({ postId }: { postId: string }): JSX.Element {
         },
       ),
     [postId],
+  );
+
+  const visibleComments = comments.filter(
+    (comment) => !blockedIds.has(comment.authorId),
   );
 
   const sendComment = async () => {
@@ -468,16 +539,36 @@ function PostComments({ postId }: { postId: string }): JSX.Element {
       {!isLoading && error && (
         <Text style={styles.commentStatus}>Could not load comments: {error}</Text>
       )}
-      {!isLoading && !error && comments.length === 0 && (
+      {!isLoading && !error && visibleComments.length === 0 && (
         <Text style={styles.commentStatus}>No comments yet.</Text>
       )}
-      {comments.map((comment) => (
-        <View key={comment.id} style={styles.commentBubble}>
-          <Text style={styles.commentText}>
+      {visibleComments.map((comment) => (
+        <View key={comment.id} style={[styles.commentBubble, styles.commentRow]}>
+          <Text style={[styles.commentText, styles.commentTextFlex]}>
             <Text style={styles.commentAuthor}>{comment.authorName}</Text>
             {"  "}
             {comment.body}
           </Text>
+          {comment.authorId !== "" && comment.authorId !== userId && (
+            <Pressable
+              onPress={() =>
+                onOpenActions({
+                  content: {
+                    contentType: "comment",
+                    postId,
+                    commentId: comment.id,
+                  },
+                  authorId: comment.authorId,
+                  authorName: comment.authorName,
+                })
+              }
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel={`More options for ${comment.authorName}'s comment`}
+            >
+              <FontAwesomeIcon icon={faEllipsis} size={12} color={colors.muted} />
+            </Pressable>
+          )}
         </View>
       ))}
       <View style={styles.replyRow}>
@@ -516,6 +607,9 @@ function Avatar({ initials }: { initials: string }): JSX.Element {
 }
 
 const styles = StyleSheet.create({
+  moreButton: { marginLeft: 8, padding: 2 },
+  commentRow: { flexDirection: "row", alignItems: "flex-start", gap: 8 },
+  commentTextFlex: { flex: 1 },
   safeArea: { flex: 1, backgroundColor: "#FFFFFF" },
   screen: { flex: 1, backgroundColor: colors.background },
   header: {

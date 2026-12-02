@@ -24,7 +24,7 @@ and deploy the functions and database/storage rules with the Firebase CLI:
 
 ```bash
 npm --prefix functions install
-firebase deploy --project cleanmystreetapp --only functions,storage,firestore:rules
+firebase deploy --project cleanmystreetapp --only functions,storage,firestore:rules,firestore:indexes
 ```
 
 The app sends the signed-in user's Firebase ID token as a bearer token. Set
@@ -39,6 +39,37 @@ a different project or region. The default is
 | `POST /community/posts/{postId}/likes` | none (toggles the user's like) | `communityPosts/{postId}/likes/{userId}`, `users/{userId}/likedPosts/{postId}` |
 | `POST /community/posts/{postId}/comments` | `{ "body": "..." }` | `communityPosts/{postId}/comments/{commentId}` |
 | `POST /campaigns/{campaignId}/contributions` | `{ "amount": 100 }` | `campaigns/{campaignId}/contributions/{contributionId}` |
+| `POST /moderation/reports` | `{ "contentType": "post" \| "comment", "postId": "...", "commentId": "...", "reason": "Spam" }` | `contentReports/{contentKey}_{userId}` |
+| `POST /moderation/blocks/{userId}` | `{ "name": "..." }` (toggles the block) | `users/{userId}/blockedUsers/{blockedUserId}` |
+| `POST /account/delete` | none; the user must have signed in within 5 minutes | deletes the account (see below) |
+
+### Moderation
+
+Users can report any post or comment and block any user from the ⋯ menu in
+Community. Reports land in the server-only `contentReports` collection with
+`status: "open"`; review them in the Firebase console. Content reported by three
+different people gets `hidden: true` and disappears from the app straight away.
+To act on a report, set the post or comment's `hidden` to `true` (or `false` to
+restore it) and the report's `status` to `resolved`. The Terms of Service
+promise a review within 24 hours, which App Store review requires.
+
+### Account deletion
+
+Profile › Privacy & Security › Delete account asks for the password again and
+calls `POST /account/delete`. It deletes the user's posts (with their comments
+and likes), their comments and likes elsewhere, `reportOwners` links, content
+reports they filed, their profile picture and pending uploads, `users/{uid}` with
+every subcollection, and finally the Auth user. Published reports and campaigns
+stay, as they don't name the reporter. Payments are kept for accounting and
+marked `userDeleted: true`. Deploy `firestore.indexes.json` too: deletion needs
+a collection-group index on `comments.authorId`.
+
+### Privacy policy and terms
+
+The text lives in `src/constants/legal.ts` and is shown at `/legal?doc=privacy`
+and `/legal?doc=terms`, which work signed in or out. Fill in the operator name
+and contact email there before release, and publish the same text at a public
+URL for the store listings.
 
 Report submission requires a description, supported waste type, GPS coordinates,
 and a photo URL/path; `siteName` is optional. Each new report also creates a

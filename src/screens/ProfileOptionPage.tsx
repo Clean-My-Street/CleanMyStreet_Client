@@ -15,13 +15,16 @@ import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
 import { useRouter } from "expo-router";
 import { JSX, useEffect, useState } from "react";
 import {
+	ActivityIndicator,
 	Alert,
 	Image,
+	Modal,
 	Pressable,
 	ScrollView,
 	StyleSheet,
 	Switch,
 	Text,
+	TextInput,
 	View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -37,6 +40,12 @@ import {
   subscribeUserActivity,
   type UserActivity,
 } from "../services/activityService";
+import { getApiErrorMessage, toggleBlockUser } from "../services/api";
+import { deleteAccount } from "../services/authService";
+import {
+  subscribeBlockedUsers,
+  type BlockedUser,
+} from "../services/communityService";
 import { auth } from "../services/firebase";
 import {
   paymentStatusLabel,
@@ -202,6 +211,7 @@ export default function ProfileOptionPage({
           )}
           {option === "privacy" && (
             <PrivacyContent
+              userId={userId}
               preferences={preferences}
               updatePreference={updatePreference}
               disabled={isLoadingPreferences || savingPreference !== null}
@@ -565,6 +575,7 @@ function SettingsContent({
 }
 
 function PrivacyContent({
+  userId,
   preferences,
   updatePreference,
   disabled,
@@ -572,6 +583,7 @@ function PrivacyContent({
   error,
   retry,
 }: {
+  userId?: string;
   preferences: UserPreferences;
   updatePreference: (key: UserPreferenceKey, value: boolean) => void;
   disabled: boolean;
@@ -579,6 +591,8 @@ function PrivacyContent({
   error: string | null;
   retry: () => void;
 }): JSX.Element {
+  const router = useRouter();
+  const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   return (
     <>
       <IntroCard
@@ -633,7 +647,242 @@ function PrivacyContent({
           </Text>
         </View>
       </View>
+
+      <BlockedUsersSection userId={userId} />
+
+      <Text style={styles.sectionTitle}>Legal</Text>
+      <LinkRow
+        title="Privacy Policy"
+        onPress={() =>
+          router.push({ pathname: "/legal", params: { doc: "privacy" } })
+        }
+      />
+      <LinkRow
+        title="Terms of Service"
+        onPress={() =>
+          router.push({ pathname: "/legal", params: { doc: "terms" } })
+        }
+      />
+
+      <Text style={styles.sectionTitle}>Account</Text>
+      <Pressable
+        style={styles.preferenceRow}
+        onPress={() => setIsDeleteOpen(true)}
+        disabled={!userId}
+        accessibilityRole="button"
+        accessibilityHint="Opens a confirmation before permanently deleting your account"
+      >
+        <View style={styles.preferenceCopy}>
+          <Text style={[styles.preferenceTitle, styles.dangerText]}>
+            Delete account
+          </Text>
+          <Text style={styles.preferenceDetail}>
+            Permanently delete your account and personal data
+          </Text>
+        </View>
+        <Text style={styles.chevron}>›</Text>
+      </Pressable>
+      <DeleteAccountModal
+        visible={isDeleteOpen}
+        onClose={() => setIsDeleteOpen(false)}
+      />
     </>
+  );
+}
+
+function LinkRow({
+  title,
+  onPress,
+}: {
+  title: string;
+  onPress: () => void;
+}): JSX.Element {
+  return (
+    <Pressable
+      style={styles.preferenceRow}
+      onPress={onPress}
+      accessibilityRole="link"
+    >
+      <View style={styles.preferenceCopy}>
+        <Text style={styles.preferenceTitle}>{title}</Text>
+      </View>
+      <Text style={styles.chevron}>›</Text>
+    </Pressable>
+  );
+}
+
+function BlockedUsersSection({ userId }: { userId?: string }): JSX.Element {
+  const [blockedUsers, setBlockedUsers] = useState<BlockedUser[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [unblockingId, setUnblockingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!userId) return;
+    return subscribeBlockedUsers(userId, setBlockedUsers, (loadError) =>
+      setError(loadError.message),
+    );
+  }, [userId]);
+
+  const unblock = async (blocked: BlockedUser) => {
+    if (unblockingId) return;
+    setUnblockingId(blocked.userId);
+    try {
+      // The list updates through the subscription.
+      await toggleBlockUser(blocked.userId, blocked.name);
+    } catch (unblockError) {
+      Alert.alert(
+        "Could not unblock",
+        getApiErrorMessage(unblockError, "Please try again."),
+      );
+    } finally {
+      setUnblockingId(null);
+    }
+  };
+
+  return (
+    <>
+      <Text style={styles.sectionTitle}>Blocked users</Text>
+      {error ? (
+        <Text style={styles.helperTextLeft}>{error}</Text>
+      ) : blockedUsers === null ? (
+        <Text style={styles.helperTextLeft}>Loading…</Text>
+      ) : blockedUsers.length === 0 ? (
+        <Text style={styles.helperTextLeft}>
+          You haven’t blocked anyone. To block someone, tap ⋯ on one of their
+          posts or comments in Community.
+        </Text>
+      ) : (
+        blockedUsers.map((blocked) => (
+          <View key={blocked.userId} style={styles.preferenceRow}>
+            <View style={styles.preferenceCopy}>
+              <Text style={styles.preferenceTitle}>{blocked.name}</Text>
+            </View>
+            <Pressable
+              onPress={() => void unblock(blocked)}
+              disabled={unblockingId !== null}
+              accessibilityRole="button"
+              accessibilityLabel={`Unblock ${blocked.name}`}
+            >
+              {unblockingId === blocked.userId ? (
+                <ActivityIndicator size="small" color={colors.green} />
+              ) : (
+                <Text style={styles.outlineButtonText}>Unblock</Text>
+              )}
+            </Pressable>
+          </View>
+        ))
+      )}
+    </>
+  );
+}
+
+function authErrorCode(error: unknown): string {
+  return typeof error === "object" && error !== null && "code" in error
+    ? String(error.code)
+    : "";
+}
+
+// Confirms with the user's password, then deletes the account. Once it is
+// gone, the root layout's auth guard returns the app to the sign-in screen.
+function DeleteAccountModal({
+  visible,
+  onClose,
+}: {
+  visible: boolean;
+  onClose: () => void;
+}): JSX.Element {
+  const [password, setPassword] = useState("");
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  const close = () => {
+    if (isDeleting) return;
+    setPassword("");
+    onClose();
+  };
+
+  const confirmDelete = async () => {
+    if (!password || isDeleting) return;
+    setIsDeleting(true);
+    try {
+      await deleteAccount(password);
+      Alert.alert(
+        "Account deleted",
+        "Your CleanMyStreet account and personal data have been deleted.",
+      );
+    } catch (error) {
+      const code = authErrorCode(error);
+      Alert.alert(
+        "Account not deleted",
+        code === "auth/invalid-credential" || code === "auth/wrong-password"
+          ? "That password is incorrect."
+          : code === "auth/too-many-requests"
+            ? "Too many attempts. Please wait a while and try again."
+            : getApiErrorMessage(error, "Something went wrong. Please try again."),
+      );
+      setIsDeleting(false);
+    }
+  };
+
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={close}
+    >
+      <View style={styles.modalBackdrop}>
+        <View style={styles.modalCard}>
+          <Text style={styles.modalTitle} accessibilityRole="header">
+            Delete your account?
+          </Text>
+          <Text style={styles.modalText}>
+            This permanently deletes your profile, profile picture, posts,
+            comments, likes, saved items, notifications and block list. It
+            can’t be undone.
+          </Text>
+          <Text style={styles.modalText}>
+            Dumping reports you made stay published without your name, and
+            payment records are kept for accounting.
+          </Text>
+          <Text style={styles.modalLabel}>Enter your password to confirm</Text>
+          <TextInput
+            value={password}
+            onChangeText={setPassword}
+            secureTextEntry
+            autoCapitalize="none"
+            autoComplete="current-password"
+            editable={!isDeleting}
+            style={styles.modalInput}
+            accessibilityLabel="Password"
+          />
+          <Pressable
+            style={[
+              styles.dangerButton,
+              (!password || isDeleting) && styles.dangerButtonDisabled,
+            ]}
+            onPress={() => void confirmDelete()}
+            disabled={!password || isDeleting}
+            accessibilityRole="button"
+          >
+            {isDeleting ? (
+              <ActivityIndicator color="#FFFFFF" />
+            ) : (
+              <Text style={styles.dangerButtonText}>
+                Delete account permanently
+              </Text>
+            )}
+          </Pressable>
+          <Pressable
+            style={styles.modalCancel}
+            onPress={close}
+            disabled={isDeleting}
+            accessibilityRole="button"
+          >
+            <Text style={styles.outlineButtonText}>Cancel</Text>
+          </Pressable>
+        </View>
+      </View>
+    </Modal>
   );
 }
 
@@ -873,6 +1122,58 @@ const colors = {
 };
 
 const styles = StyleSheet.create({
+  dangerText: { color: "#C0392B" },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(0, 0, 0, 0.4)",
+    justifyContent: "center",
+    padding: 24,
+  },
+  modalCard: { backgroundColor: "#FFFFFF", borderRadius: 14, padding: 20 },
+  modalTitle: {
+    color: colors.ink,
+    fontSize: 17,
+    fontWeight: "700",
+    marginBottom: 10,
+  },
+  modalText: {
+    color: colors.muted,
+    fontSize: 13,
+    lineHeight: 19,
+    marginBottom: 8,
+  },
+  modalLabel: {
+    color: colors.ink,
+    fontSize: 13,
+    fontWeight: "600",
+    marginTop: 6,
+  },
+  modalInput: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+    color: colors.ink,
+    marginTop: 6,
+    marginBottom: 14,
+  },
+  dangerButton: {
+    minHeight: 46,
+    borderRadius: 9,
+    backgroundColor: "#C0392B",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  dangerButtonDisabled: { opacity: 0.5 },
+  dangerButtonText: { color: "#FFFFFF", fontSize: 14, fontWeight: "700" },
+  modalCancel: {
+    minHeight: 44,
+    alignItems: "center",
+    justifyContent: "center",
+    marginTop: 6,
+  },
   safeArea: { flex: 1, backgroundColor: "#FFFFFF" },
   screen: { flex: 1, backgroundColor: colors.background },
   header: {
