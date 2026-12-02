@@ -245,6 +245,7 @@ export default function Home(): JSX.Element {
           {featuredCampaign && (() => {
             const campaign = featuredCampaign;
             const percent = fundedPercent(campaign);
+            const isOpen = campaign.status === 'funding';
             return (
             <View key={campaign.id}>
               <View style={styles.sectionCard}>
