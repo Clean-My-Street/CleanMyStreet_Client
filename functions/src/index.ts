@@ -83,6 +83,10 @@ interface AuthenticatedRequest extends Request {
   authUser?: DecodedIdToken;
 }
 
+function nonNegativeNumber(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
 function getAuthenticatedUser(request: Request): DecodedIdToken {
   const user = (request as AuthenticatedRequest).authUser;
   if (!user) {
@@ -90,6 +94,19 @@ function getAuthenticatedUser(request: Request): DecodedIdToken {
   }
   return user;
 }
+
+const requireAdmin: RequestHandler = (request, response, next) => {
+  const user = getAuthenticatedUser(request);
+  void db.collection("users").doc(user.uid).get()
+    .then((profile) => {
+      if (!profile.exists || profile.get("Type") !== "admin") {
+        response.status(403).json({ error: "Administrator access is required." });
+        return;
+      }
+      next();
+    })
+    .catch(next);
+};
 
 const authenticate: RequestHandler = (request, response, next) => {
   const authorization = request.get("authorization");
@@ -595,6 +612,78 @@ app.post(
 );
 
 app.post(
+  "/admin/reports/:reportId/approve",
+  authenticate,
+  requireAdmin,
+  asyncHandler(async (request, response) => {
+    const reportId = requireDocumentId(request.params.reportId, "reportId");
+    const reportReference = db.collection("reports").doc(reportId);
+    const outcome = await db.runTransaction(async (transaction) => {
+      const report = await transaction.get(reportReference);
+      if (!report.exists) throw new HttpError(404, "Report not found.");
+
+      const reportData = report.data() ?? {};
+      const linkedId = reportData.campaignId;
+      const campaignId = typeof linkedId === "string" && linkedId.trim()
+        ? requireDocumentId(linkedId.trim(), "campaignId")
+        : reportId;
+      const campaignReference = db.collection("campaigns").doc(campaignId);
+      const campaign = await transaction.get(campaignReference);
+      const now = Timestamp.now();
+      const location = reportData.siteName ?? reportData.location ?? null;
+      const campaignData: Record<string, unknown> = {
+        title: campaign.get("title") ?? (typeof reportData.siteName === "string"
+          ? `${reportData.siteName} Cleanup`
+          : `${typeof reportData.wasteType === "string" ? reportData.wasteType : "Cleanup"} Site Cleanup`),
+        description: campaign.get("description") ?? reportData.description ?? "",
+        location: campaign.get("location") ?? location,
+        imageUrl: campaign.get("imageUrl") ?? reportData.imageUrl ?? null,
+        reportId,
+        siteId: reportId,
+        status: campaign.get("status") ?? "funding",
+        updatedAt: now,
+      };
+      if (!campaign.exists) {
+        campaignData.goalAmount = DEFAULT_CAMPAIGN_GOAL;
+        campaignData.pledgedAmount = 0;
+        campaignData.pledgeCount = 0;
+        campaignData.currency = "ZAR";
+        campaignData.createdAt = now;
+      }
+
+      transaction.set(campaignReference, campaignData, { merge: true });
+      transaction.update(reportReference, {
+        status: "Approved",
+        campaignId,
+        updatedAt: now,
+      });
+      return { campaignId };
+    });
+
+    response.status(200).json({ reportId, campaignId: outcome.campaignId, status: "Approved" });
+  }),
+);
+
+app.post(
+  "/admin/reports/:reportId/reject",
+  authenticate,
+  requireAdmin,
+  asyncHandler(async (request, response) => {
+    const reportId = requireDocumentId(request.params.reportId, "reportId");
+    const reportReference = db.collection("reports").doc(reportId);
+    await db.runTransaction(async (transaction) => {
+      const report = await transaction.get(reportReference);
+      if (!report.exists) throw new HttpError(404, "Report not found.");
+      transaction.update(reportReference, {
+        status: "Rejected",
+        updatedAt: Timestamp.now(),
+      });
+    });
+    response.status(200).json({ reportId, status: "Rejected" });
+  }),
+);
+
+app.post(
   "/campaigns/:campaignId/contributions",
   verifyAppCheck,
   authenticate,
@@ -648,10 +737,20 @@ app.post(
         status: "pledged",
         createdAt,
       });
+      const pledgedAmount = nonNegativeNumber(
+        campaign.get("pledgedAmount") ?? campaign.get("raised"),
+      ) + amount;
+      const goalAmount = nonNegativeNumber(
+        campaign.get("goalAmount") ?? campaign.get("goal"),
+      );
       transaction.update(campaignReference, {
-        pledgedAmount: FieldValue.increment(amount),
+        pledgedAmount,
         pledgeCount: FieldValue.increment(1),
+<<<<<<< HEAD
         ...fundedUpdate(transaction, campaign, amount, createdAt),
+=======
+        ...(goalAmount > 0 && pledgedAmount >= goalAmount ? { status: "funded" } : {}),
+>>>>>>> 27ca9f6757c0281500f7a57383d5a49a7e2f4fa3
         updatedAt: createdAt,
       });
       const campaignTitle = campaign.get("title");
@@ -847,13 +946,23 @@ async function settlePayment(
         campaignReference.collection("contributions").doc(paymentId),
         { ...contribution, userId, ...(refundDue ? { refundStatus: "due" } : {}) },
       );
+      const pledgedAmount = nonNegativeNumber(
+        campaign.get("pledgedAmount") ?? campaign.get("raised"),
+      ) + amount;
+      const goalAmount = nonNegativeNumber(
+        campaign.get("goalAmount") ?? campaign.get("goal"),
+      );
       transaction.update(campaignReference, {
         pledgedAmount: FieldValue.increment(amount),
         pledgeCount: FieldValue.increment(1),
         paidAmount: FieldValue.increment(amount),
+<<<<<<< HEAD
         ...(campaign.get("status") === "funding"
           ? fundedUpdate(transaction, campaign, amount, now)
           : {}),
+=======
+        ...(goalAmount > 0 && pledgedAmount >= goalAmount ? { status: "funded" } : {}),
+>>>>>>> 27ca9f6757c0281500f7a57383d5a49a7e2f4fa3
         updatedAt: now,
       });
     }

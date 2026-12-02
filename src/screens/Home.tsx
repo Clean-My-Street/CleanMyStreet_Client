@@ -1,8 +1,9 @@
 import { faBell, faHome, faNewspaper, faUsers } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-native-fontawesome';
+import * as ExpoLocation from 'expo-location';
 import { useRouter } from 'expo-router';
 import { JSX, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LegalUpdateBanner } from "../components/LegalUpdateBanner";
 import { ProfileNavButton } from '../components/ProfileNavButton';
@@ -26,6 +27,7 @@ export default function Home(): JSX.Element {
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [areCampaignsLoading, setAreCampaignsLoading] = useState(true);
   const [campaignsError, setCampaignsError] = useState<string | null>(null);
+  const [userCity, setUserCity] = useState<string | null>(null);
   const [sites, setSites] = useState<Site[]>([]);
   const [areSitesLoading, setAreSitesLoading] = useState(true);
   const [sitesError, setSitesError] = useState<string | null>(null);
@@ -59,6 +61,27 @@ export default function Home(): JSX.Element {
     };
   }, []);
 
+  useEffect(() => {
+    const coordinates = deviceLocation.location;
+    if (!coordinates || Platform.OS === 'web') return;
+
+    let isActive = true;
+    void ExpoLocation.reverseGeocodeAsync(coordinates)
+      .then(([place]) => {
+        if (isActive) {
+          setUserCity(place?.city || place?.district || place?.subregion || null);
+        }
+      })
+      .catch(() => {
+        // GPS proximity still works when reverse geocoding is unavailable.
+        if (isActive) setUserCity(null);
+      });
+
+    return () => {
+      isActive = false;
+    };
+  }, [deviceLocation.location]);
+
   // The closest sites when the device location is known, else the newest.
   const nearbySites = useMemo(() => {
     const location = deviceLocation.location;
@@ -72,6 +95,42 @@ export default function Home(): JSX.Element {
     return withDistance.slice(0, NEARBY_SITE_COUNT);
   }, [deviceLocation.location, sites]);
   const nearestPhoto = nearbySites.find(({ site }) => site.imageUrl)?.site.imageUrl ?? null;
+
+  const featuredCampaign = useMemo(() => {
+    const openCampaigns = campaigns.filter(
+      (campaign) => campaign.status === 'funding',
+    );
+    if (openCampaigns.length === 0) return null;
+
+    const coordinates = deviceLocation.location;
+    if (coordinates) {
+      const campaignsWithDistance = openCampaigns
+        .filter(
+          (campaign): campaign is Campaign & { latitude: number; longitude: number } =>
+            campaign.latitude !== null && campaign.longitude !== null,
+        )
+        .map((campaign) => ({
+          campaign,
+          distance: distanceKm(coordinates, campaign),
+        }))
+        .sort((first, second) => first.distance - second.distance);
+
+      if (campaignsWithDistance.length > 0) {
+        return campaignsWithDistance[0].campaign;
+      }
+    }
+
+    if (userCity) {
+      const normalizedCity = userCity.trim().toLocaleLowerCase();
+      if (!normalizedCity) return null;
+      const cityCampaign = openCampaigns.find((campaign) =>
+        campaign.location?.toLocaleLowerCase().includes(normalizedCity),
+      );
+      if (cityCampaign) return cityCampaign;
+    }
+
+    return null;
+  }, [campaigns, deviceLocation.location, userCity]);
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -154,7 +213,7 @@ export default function Home(): JSX.Element {
             ))}
           </View>
 
-          <Text style={styles.sectionTitle}>Active Campaigns</Text>
+          <Text style={styles.sectionTitle}>Campaign near you</Text>
           {areCampaignsLoading && (
             <View style={styles.sectionCard}>
               <ActivityIndicator color="#36B86B" />
@@ -174,9 +233,18 @@ export default function Home(): JSX.Element {
               </Text>
             </View>
           )}
-          {campaigns.map((campaign, index) => {
+          {!areCampaignsLoading && !campaignsError && campaigns.length > 0 && !featuredCampaign && (
+            <View style={styles.sectionCard}>
+              <Text style={styles.emptyText}>
+                {campaigns.some((campaign) => campaign.status === 'funding')
+                  ? 'No open funding campaign was found near your location or in your city.'
+                  : 'There are no campaigns open for funding right now.'}
+              </Text>
+            </View>
+          )}
+          {featuredCampaign && (() => {
+            const campaign = featuredCampaign;
             const percent = fundedPercent(campaign);
-            const isOpen = campaign.status === 'funding';
             return (
             <View key={campaign.id}>
               <View style={styles.sectionCard}>
@@ -222,7 +290,7 @@ export default function Home(): JSX.Element {
                     accessibilityRole="button"
                   >
                     <Text style={styles.primaryButtonText}>
-                      {isOpen ? 'Contribute' : 'View campaign'}
+                      Contribute
                     </Text>
                   </Pressable>
                   <Pressable
@@ -234,10 +302,10 @@ export default function Home(): JSX.Element {
                   </Pressable>
                 </View>
               </View>
-              {index < 2 && <Advertisement />}
             </View>
             );
-          })}
+          })()}
+          <Advertisement />
         </ScrollView>
 
         <View style={styles.bottomNav}>
