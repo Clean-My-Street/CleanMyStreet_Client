@@ -24,6 +24,30 @@ api.interceptors.request.use(async (config) => {
   return config;
 });
 
+export const CONTENT_REPORT_REASONS = [
+  "Spam",
+  "Harassment or bullying",
+  "Hate speech",
+  "Sexual content",
+  "Violence or threats",
+  "False information",
+  "Something else",
+] as const;
+
+export type ContentReportReason =
+  (typeof CONTENT_REPORT_REASONS)[number];
+
+export type ReportableContent =
+  | {
+      contentType: "post";
+      postId: string;
+    }
+  | {
+      contentType: "comment";
+      postId: string;
+      commentId: string;
+    };
+
 // ---------------- REPORT TYPES ----------------
 
 export type WasteType =
@@ -174,6 +198,10 @@ export async function getReports(): Promise<Report[]> {
   });
 }
 
+export async function requestAccountDeletion(): Promise<void> {
+  await api.post('/account/delete');
+}
+
 // ---------------- COMMUNITY FUNCTIONS ----------------
 
 export async function createCommunityPost(input: {
@@ -247,5 +275,35 @@ export async function verifyPayment(paymentId: string) {
 
   return response.data;
 }
+
+// Report a community post or comment.
+export async function reportContent(
+  content: ReportableContent,
+  reason: ContentReportReason,
+  details?: string,
+): Promise<{ reported: boolean; alreadyReported: boolean }> {
+  const response = await api.post("/moderation/reports", {
+    ...content,
+    reason,
+    ...(details ? { details } : {}),
+  });
+
+  return response.data;
+}
+
+// Block or unblock another user.
+export async function toggleBlockUser(
+  userId: string,
+  name: string,
+): Promise<{ userId: string; blocked: boolean }> {
+  const response = await api.post(
+    `/moderation/blocks/${encodeURIComponent(userId)}`,
+    { name },
+  );
+
+  return response.data;
+}
+
+
 
 export default api;

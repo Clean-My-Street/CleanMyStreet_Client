@@ -2,6 +2,20 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated()
+        && exists(
+          /databases/$(database)/documents/users/$(request.auth.uid)
+        )
+        && get(
+          /databases/$(database)/documents/users/$(request.auth.uid)
+        ).data.Type == "admin";
+    }
+
     // Fields a user may store on their own profile. Anything else (roles,
     // points, verification flags) can only be set by the server.
     function isValidProfile(data) {
@@ -14,6 +28,8 @@ service cloud.firestore {
           'bio',
           'profilePictureUrl',
           'preferences',
+          'termsAcceptedAt',
+          'termsVersion',
           'createdAt',
           'updatedAt'
         ])
@@ -27,6 +43,8 @@ service cloud.firestore {
           || data.profilePictureUrl == null
           || (data.profilePictureUrl is string && data.profilePictureUrl.size() <= 2048))
         && (!('preferences' in data) || isValidPreferences(data.preferences))
+        && (!('termsAcceptedAt' in data) || data.termsAcceptedAt is timestamp)
+        && (!('termsVersion' in data) || (data.termsVersion is string && data.termsVersion.size() <= 20))
         && (!('createdAt' in data) || data.createdAt is timestamp)
         && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
@@ -75,6 +93,12 @@ service cloud.firestore {
       }
 
       match /likedPosts/{postId} {
+        allow read: if request.auth != null && request.auth.uid == userId;
+        allow write: if false;
+      }
+
+      // People this user has blocked. Written only by the API.
+      match /blockedUsers/{blockedUserId} {
         allow read: if request.auth != null && request.auth.uid == userId;
         allow write: if false;
       }
@@ -133,8 +157,12 @@ service cloud.firestore {
     }
 
     match /newsArticles/{articleId} {
-      allow read: if request.auth != null;
-      allow write: if false;
+      allow get, list: if isAuthenticated()
+        && (
+          isAdmin()
+          || resource.data.status == "Published"
+        );
+      allow create, update, delete: if isAdmin();
     }
 
     match /communityPosts/{postId} {
@@ -170,7 +198,7 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // rateLimits and anything not listed above are server-only: with no
+    // contentReports (moderation reports), rateLimits and anything not listed above are server-only: with no
     // matching rule, client access is denied.
   }
 }

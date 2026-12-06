@@ -283,6 +283,7 @@ export default function Home(): JSX.Element {
               </View>
             );
           })}
+          <Advertisement /> 
         </ScrollView>
 
         <View style={styles.bottomNav}>

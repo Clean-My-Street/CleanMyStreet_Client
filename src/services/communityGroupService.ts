@@ -78,3 +78,9 @@ export async function joinCommunityGroup(
   await AsyncStorage.setItem(storageKey(userId), JSON.stringify(joinedGroupIds));
   return joinedGroupIds;
 }
+
+// Forgets this device's group memberships for the user, e.g. after deleting
+// their account.
+export async function clearCommunityGroups(userId: string): Promise<void> {
+  await AsyncStorage.removeItem(storageKey(userId));
+}

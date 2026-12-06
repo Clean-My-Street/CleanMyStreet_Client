@@ -74,6 +74,7 @@ export default function RootLayout() {
         <Stack.Screen name="location" />
         <Stack.Screen name="myactivity" />
         <Stack.Screen name="news" />
+        <Stack.Screen name="news_and_sites" />
         <Stack.Screen name="notifications" />
         <Stack.Screen name="paymentmethods" />
         <Stack.Screen name="paymentresult" />
@@ -90,6 +91,9 @@ export default function RootLayout() {
       <Stack.Protected guard={!isSignedIn}>
         <Stack.Screen name="index" />
       </Stack.Protected>
+
+      {/* The privacy policy and terms are readable signed in or out. */}
+      <Stack.Screen name="legal" />
     </Stack>
   );
 }

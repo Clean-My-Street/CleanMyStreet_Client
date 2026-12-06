@@ -46,26 +46,26 @@ type Filter =
 
 type NewsFeedItem =
   | {
-      kind: "news";
-      id: string;
-      title: string;
-      story: string;
-      imageUrl: string | null;
-      publishedAt: Date;
-      category: NewsCategory;
-      article: NewsArticle;
-    }
+    kind: "news";
+    id: string;
+    title: string;
+    story: string;
+    imageUrl: string | null;
+    publishedAt: Date;
+    category: NewsCategory;
+    article: NewsArticle;
+  }
   | {
-      kind: "site";
-      id: string;
-      title: string;
-      story: string;
-      imageUrl: string | null;
-      publishedAt: Date;
-      category: string;
-      site: ReportedSite;
-      distanceKm: number | null;
-    };
+    kind: "site";
+    id: string;
+    title: string;
+    story: string;
+    imageUrl: string | null;
+    publishedAt: Date;
+    category: string;
+    site: ReportedSite;
+    distanceKm: number | null;
+  };
 
 const filters: Filter[] = [
   "All",
@@ -114,6 +114,7 @@ export default function News(): JSX.Element {
     const unsubscribeArticles = subscribeNewsArticles(
       (nextArticles) => {
         setArticles(nextArticles);
+        setArticlesError(null);
         setIsArticlesLoading(false);
       },
       (error) => {
@@ -124,6 +125,7 @@ export default function News(): JSX.Element {
     const unsubscribeSites = subscribeRecentReportedSites(
       (nextSites) => {
         setSites(nextSites);
+        setSitesError(null);
         setAreSitesLoading(false);
       },
       (error) => {
@@ -238,11 +240,11 @@ export default function News(): JSX.Element {
     .map((site) => {
       const distanceKm = userLocation
         ? calculateDistanceKm(
-            userLocation.latitude,
-            userLocation.longitude,
-            site.latitude,
-            site.longitude,
-          )
+          userLocation.latitude,
+          userLocation.longitude,
+          site.latitude,
+          site.longitude,
+        )
         : null;
       return {
         kind: "site" as const,
@@ -291,12 +293,12 @@ export default function News(): JSX.Element {
           ? siteItems
           : activeFilter === "Nearby Facilities"
             ? []
-          : activeFilter === "Sites"
-            ? [
+            : activeFilter === "Sites"
+              ? [
                 ...newsItems.filter((item) => item.category === "Sites"),
                 ...siteItems,
               ]
-            : newsItems.filter((item) => item.category === activeFilter);
+              : newsItems.filter((item) => item.category === activeFilter);
   const showNearbyFacilities =
     activeFilter === "All" || activeFilter === "Nearby Facilities";
 
@@ -311,6 +313,20 @@ export default function News(): JSX.Element {
     } catch (error) {
       Alert.alert(
         "Could not open map",
+        error instanceof Error
+          ? error.message
+          : "Please try again later.",
+      );
+    }
+  };
+
+
+  const openOriginalArticle = async (url: string) => {
+    try {
+      await Linking.openURL(url);
+    } catch (error) {
+      Alert.alert(
+        "Could not open article",
         error instanceof Error
           ? error.message
           : "Please try again later.",
@@ -357,13 +373,35 @@ export default function News(): JSX.Element {
                 {selectedArticle.title}
               </Text>
 
+
               <Text style={styles.fullArticleTime}>
                 Posted {formatRelativeTime(selectedArticle.publishedAt)}
               </Text>
 
+              {selectedArticle.sourceName && (
+                <Text style={styles.articleSource}>
+                  Source: {selectedArticle.sourceName}
+                </Text>
+              )}
+
+              {selectedArticle.sourceUrl && (
+                <Pressable
+                  onPress={() =>
+                    void openOriginalArticle(selectedArticle.sourceUrl!)
+                  }
+                  accessibilityRole="link"
+                >
+                  <Text style={styles.originalArticleLink}>
+                    Read original article →
+                  </Text>
+                </Pressable>
+              )}
+
               <View style={styles.articleDivider} />
 
-              <Text style={styles.storyText}>{selectedArticle.story}</Text>
+              <Text style={styles.storyText}>
+                {selectedArticle.story}
+              </Text>
 
             </View>
           </ScrollView>
@@ -464,22 +502,22 @@ export default function News(): JSX.Element {
             activeFilter === "Nearby Dumping Sites" ||
             activeFilter === "Nearby Facilities" ||
             activeFilter === "Sites") && (
-            <View style={styles.locationNotice}>
-              <Text style={styles.locationNoticeText}>
-                {locationMessage}
-              </Text>
-              {!userLocation && !isGettingLocation && (
-                <Pressable
-                  onPress={retryLocation}
-                  accessibilityRole="button"
-                  accessibilityLabel="Enable location for nearby sites"
-                  style={styles.locationAction}
-                >
-                  <Text style={styles.retryText}>Try location</Text>
-                </Pressable>
-              )}
-            </View>
-          )}
+              <View style={styles.locationNotice}>
+                <Text style={styles.locationNoticeText}>
+                  {locationMessage}
+                </Text>
+                {!userLocation && !isGettingLocation && (
+                  <Pressable
+                    onPress={retryLocation}
+                    accessibilityRole="button"
+                    accessibilityLabel="Enable location for nearby sites"
+                    style={styles.locationAction}
+                  >
+                    <Text style={styles.retryText}>Try location</Text>
+                  </Pressable>
+                )}
+              </View>
+            )}
 
           {showNearbyFacilities && (
             <View style={styles.facilitiesSection}>
@@ -636,7 +674,7 @@ export default function News(): JSX.Element {
           </View>
 
           {activeFilter !== "Nearby Facilities" &&
-          (isArticlesLoading || areSitesLoading) ? (
+            (isArticlesLoading || areSitesLoading) ? (
             <View style={styles.emptyContainer}>
               <ActivityIndicator color="#36B86B" />
             </View>
@@ -644,9 +682,14 @@ export default function News(): JSX.Element {
             (articlesError || sitesError) ? (
             <View style={styles.emptyContainer}>
               <Text style={styles.emptyText}>
-                {[articlesError, sitesError]
-                  .filter(Boolean)
-                  .join(" ")}
+                {
+                  [
+                    articlesError ? `News feed: ${articlesError}` : null,
+                    sitesError ? `Reported sites: ${sitesError}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" ")
+                }
               </Text>
               <Pressable
                 onPress={retryFeeds}
@@ -660,7 +703,7 @@ export default function News(): JSX.Element {
               <View style={styles.emptyContainer}>
                 <Text style={styles.emptyText}>
                   {activeFilter === "Nearby Dumping Sites" ||
-                  activeFilter === "Sites"
+                    activeFilter === "Sites"
                     ? userLocation
                       ? "No reported dumping sites found nearby."
                       : "No recent reported dumping sites are available."
@@ -722,8 +765,8 @@ function calculateDistanceKm(
   const calculation =
     Math.sin(latitudeDifference / 2) ** 2 +
     Math.cos(radians(latitude)) *
-      Math.cos(radians(targetLatitude)) *
-      Math.sin(longitudeDifference / 2) ** 2;
+    Math.cos(radians(targetLatitude)) *
+    Math.sin(longitudeDifference / 2) ** 2;
   return 6371 * 2 * Math.atan2(Math.sqrt(calculation), Math.sqrt(1 - calculation));
 }
 
@@ -1090,16 +1133,37 @@ const styles = StyleSheet.create({
   },
 
   addButton: {
-    width: 42, 
-    height: 42, 
-    borderRadius: 21, 
-    borderWidth: 1, 
-    borderColor: '#68706A', 
-    alignItems: 'center', 
-    justifyContent: 'center' },
-
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    borderWidth: 1,
+    borderColor: '#68706A',
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
 
   addButtonText: { color: '#17201A', fontSize: 28, fontWeight: '300', lineHeight: 30 },
+
+
+articleSource: {
+  color: "#4D554F",
+  fontSize: 12,
+  fontWeight: "600",
+  marginBottom: 8,
+},
+
+originalArticleLink: {
+  color: "#267747",
+  fontSize: 14,
+  fontWeight: "700",
+  marginBottom: 8,
+},
+
+providerAttribution: {
+  color: "#68706A",
+  fontSize: 11,
+  marginBottom: 12,
+},
 
 });
 
