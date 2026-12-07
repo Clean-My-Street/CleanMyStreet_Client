@@ -9,7 +9,10 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "icon": "./assets/images/cleanmystreet.png",
-      "bundleIdentifier": "com.cleanmystreet.app"
+      "bundleIdentifier": "com.cleanmystreet.app",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "adaptiveIcon": {
