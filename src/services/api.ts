@@ -68,9 +68,12 @@ export type CreateReportInput = {
 
   // Multiple-image support.
   imageUrls?: string[];
+  imageCount?: number;
 
   // Video support.
   videoUrl?: string | null;
+  hasVideo?: boolean;
+  videoExtension?: "mp4" | "webm";
 };
 
 export type Report = {

@@ -11,10 +11,11 @@ import {
   useMicrophonePermissions,
 } from "expo-camera";
 import { useRouter } from "expo-router";
-import { JSX, useRef, useState } from "react";
+import { createElement, JSX, useEffect, useRef, useState } from "react";
 import {
   Alert,
   Image,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -44,31 +45,81 @@ export default function ReportDumping(): JSX.Element {
   const [photoUris, setPhotoUris] = useState<string[]>([]);
   const [videoUri, setVideoUri] = useState<string | null>(null);
 
-  // Open the camera in picture or video mode.
-  const openCamera = async (mode: "picture" | "video") => {
-    try {
-      if (!permission?.granted) {
-        const result = await requestPermission();
+  const webVideoRef = useRef<HTMLVideoElement | null>(null);
+const webStreamRef = useRef<MediaStream | null>(null);
+const webRecorderRef = useRef<MediaRecorder | null>(null);
+const webChunksRef = useRef<Blob[]>([]);
 
-        if (!result.granted) {
-          Alert.alert(
-            "Camera Permission",
-            "Camera permission is required to capture photos and videos.",
-          );
-          return;
-        }
+const webRecordingTimeoutRef =
+  useRef<ReturnType<typeof setTimeout> | null>(null);
+
+const [webStream, setWebStream] = useState<MediaStream | null>(null);
+
+const [videoExtension, setVideoExtension] =
+  useState<"mp4" | "webm">("mp4");
+
+  useEffect(() => {
+  if (
+    Platform.OS === "web" &&
+    cameraOpen &&
+    cameraMode === "video" &&
+    webVideoRef.current &&
+    webStream
+  ) {
+    webVideoRef.current.srcObject = webStream;
+
+    void webVideoRef.current.play().catch((error) => {
+      console.error("Could not start camera preview:", error);
+    });
+  }
+}, [cameraOpen, cameraMode, webStream]);
+
+ const openCamera = async (mode: "picture" | "video") => {
+  try {
+    setCameraReady(false);
+    setCameraMode(mode);
+
+    if (Platform.OS === "web" && mode === "video") {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error(
+          "Your browser does not support camera recording. Please use a recent version of Chrome."
+        );
       }
 
-      setCameraReady(false);
-      setCameraMode(mode);
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: "environment" },
+        },
+        audio: true,
+      });
+
+      webStreamRef.current = stream;
+      setWebStream(stream);
       setCameraOpen(true);
-    } catch (error) {
-      Alert.alert(
-        "Camera unavailable",
-        error instanceof Error ? error.message : "Could not open the camera.",
-      );
+
+      return;
     }
-  };
+
+    if (!permission?.granted) {
+      const result = await requestPermission();
+
+      if (!result.granted) {
+        Alert.alert(
+          "Camera Permission",
+          "Camera permission is required to capture photos and videos."
+        );
+        return;
+      }
+    }
+
+    setCameraOpen(true);
+  } catch (error) {
+    Alert.alert(
+      "Camera unavailable",
+      error instanceof Error ? error.message : "Could not open the camera."
+    );
+  }
+};
 
   // Capture a photo.
   const takePhoto = async () => {
@@ -104,73 +155,165 @@ export default function ReportDumping(): JSX.Element {
     }
   };
 
-  // Start recording a video.
-  const recordVideo = async () => {
-    if (!cameraRef.current || !cameraReady || isRecording) return;
+const recordVideo = async () => {
+  if (isRecording) return;
 
-    if (videoUri) {
-      Alert.alert(
-        "Video already recorded",
-        "Remove the existing video before recording another one.",
+  if (videoUri) {
+    Alert.alert(
+      "Video already recorded",
+      "Remove the existing video before recording another one."
+    );
+    return;
+  }
+
+  try {
+    // Laptop/browser recording.
+    if (Platform.OS === "web") {
+      const stream = webStreamRef.current;
+
+      if (!stream) {
+        throw new Error("Camera stream is unavailable. Reopen the camera.");
+      }
+
+      const formats = [
+        { mimeType: "video/webm;codecs=vp9", extension: "webm" },
+        { mimeType: "video/webm;codecs=vp8", extension: "webm" },
+        { mimeType: "video/webm", extension: "webm" },
+        { mimeType: "video/mp4", extension: "mp4" },
+      ] as const;
+
+      const supportedFormat = formats.find((format) =>
+        MediaRecorder.isTypeSupported(format.mimeType)
       );
+
+      const recorder = supportedFormat
+        ? new MediaRecorder(stream, {
+            mimeType: supportedFormat.mimeType,
+          })
+        : new MediaRecorder(stream);
+
+      webChunksRef.current = [];
+      webRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) {
+          webChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const blob = new Blob(webChunksRef.current, {
+          type: recorder.mimeType || "video/webm",
+        });
+
+        if (blob.size === 0) {
+          Alert.alert("Recording failed", "The video file is empty.");
+        } else {
+          const extension = blob.type.includes("mp4") ? "mp4" : "webm";
+
+          setVideoExtension(extension);
+          setVideoUri(URL.createObjectURL(blob));
+        }
+
+        if (webRecordingTimeoutRef.current) {
+          clearTimeout(webRecordingTimeoutRef.current);
+          webRecordingTimeoutRef.current = null;
+        }
+
+        stream.getTracks().forEach((track) => track.stop());
+
+        webStreamRef.current = null;
+        setWebStream(null);
+        setIsRecording(false);
+        setCameraOpen(false);
+        setCameraReady(false);
+      };
+
+      recorder.start();
+      setIsRecording(true);
+
+      // Match the 60-second recording limit on Android.
+      webRecordingTimeoutRef.current = setTimeout(() => {
+        if (recorder.state !== "inactive") {
+          recorder.stop();
+        }
+      }, 60000);
+
       return;
     }
 
-    try {
-      // Request microphone permission before recording.
-      if (!microphonePermission?.granted) {
-        const result = await requestMicrophonePermission();
+    // Android recording.
+    if (!cameraRef.current || !cameraReady) return;
 
-        if (!result.granted) {
-          Alert.alert(
-            "Microphone Permission Required",
-            "Please allow microphone access to record videos with sound.",
-          );
-          return;
-        }
+    if (!microphonePermission?.granted) {
+      const result = await requestMicrophonePermission();
+
+      if (!result.granted) {
+        Alert.alert(
+          "Microphone Permission Required",
+          "Please allow microphone access to record videos with sound."
+        );
+        return;
       }
+    }
 
-      setIsRecording(true);
+    setIsRecording(true);
 
-      const video = await cameraRef.current.recordAsync({
-        maxDuration: 60,
-      });
+    const video = await cameraRef.current.recordAsync({
+      maxDuration: 60,
+    });
 
-      if (video?.uri) {
-        setVideoUri(video.uri);
-      } else {
-        Alert.alert("Recording failed", "The camera did not return a video.");
-      }
-    } catch (error) {
-      Alert.alert(
-        "Video recording failed",
-        error instanceof Error ? error.message : "Please try again.",
-      );
-    } finally {
+    if (video?.uri) {
+      setVideoExtension("mp4");
+      setVideoUri(video.uri);
+    } else {
+      Alert.alert("Recording failed", "The camera did not return a video.");
+    }
+  } catch (error) {
+    Alert.alert(
+      "Video recording failed",
+      error instanceof Error ? error.message : "Please try again."
+    );
+  } finally {
+    if (Platform.OS !== "web") {
       setIsRecording(false);
       setCameraOpen(false);
       setCameraReady(false);
     }
-  };
+  }
+};
+const stopRecording = () => {
+  if (Platform.OS === "web") {
+    const recorder = webRecorderRef.current;
 
-  // Stop recording.
-  const stopRecording = () => {
-    if (cameraRef.current && isRecording) {
-      cameraRef.current.stopRecording();
-    }
-  };
-
-  // Close the camera.
-  const closeCamera = () => {
-    if (isRecording) {
-      cameraRef.current?.stopRecording();
-      return;
+    if (recorder && recorder.state !== "inactive") {
+      recorder.stop();
     }
 
-    setCameraOpen(false);
-    setCameraReady(false);
-  };
+    return;
+  }
 
+  if (cameraRef.current && isRecording) {
+    cameraRef.current.stopRecording();
+  }
+};
+
+const closeCamera = () => {
+  if (isRecording) {
+    stopRecording();
+    return;
+  }
+
+  if (Platform.OS === "web") {
+    webStreamRef.current?.getTracks().forEach((track) => track.stop());
+
+    webStreamRef.current = null;
+    setWebStream(null);
+  }
+
+  setCameraOpen(false);
+  setCameraReady(false);
+};
   // Remove a captured photo.
   const removePhoto = (uri: string) => {
     setPhotoUris((previousPhotos) =>
@@ -246,13 +389,28 @@ export default function ReportDumping(): JSX.Element {
           <View style={styles.imageBox}>
             {cameraOpen ? (
               <View style={styles.cameraContainer}>
-                <CameraView
-                  ref={cameraRef}
-                  style={styles.camera}
-                  facing="back"
-                  mode={cameraMode}
-                  onCameraReady={() => setCameraReady(true)}
-                />
+                {Platform.OS === "web" && cameraMode === "video" ? (
+  createElement("video" as any, {
+    ref: webVideoRef,
+    autoPlay: true,
+    muted: true,
+    playsInline: true,
+    onCanPlay: () => setCameraReady(true),
+    style: {
+      width: "100%",
+      height: "100%",
+      objectFit: "cover",
+    },
+  })
+) : (
+  <CameraView
+    ref={cameraRef}
+    style={styles.camera}
+    facing="back"
+    mode={cameraMode}
+    onCameraReady={() => setCameraReady(true)}
+  />
+)}
 
                 <Pressable
                   style={styles.closeCameraButton}

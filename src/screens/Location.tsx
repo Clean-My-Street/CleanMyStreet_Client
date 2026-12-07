@@ -14,6 +14,7 @@ import {
 } from "firebase/firestore";
 import {
   deleteObject,
+  getDownloadURL,
   ref as storageRef,
   uploadBytes,
 } from "firebase/storage";
@@ -21,6 +22,7 @@ import { JSX, useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   Image,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -57,6 +59,7 @@ export default function LocationScreen(): JSX.Element {
     photoUri?: string | string[];
     photoUris?: string | string[];
     videoUri?: string | string[];
+    videoExtension?: string | string[];
   }>();
 
   // Support both the newer multiple-photo parameter and the older
@@ -95,6 +98,13 @@ export default function LocationScreen(): JSX.Element {
   const capturedVideoUri = Array.isArray(params.videoUri)
     ? params.videoUri[0]
     : params.videoUri;
+
+  const capturedVideoExtension = Array.isArray(params.videoExtension)
+    ? params.videoExtension[0]
+    : params.videoExtension;
+
+   const videoFormat: "mp4" | "webm" =
+   capturedVideoExtension === "webm" ? "webm" : "mp4";
 
   const mapRef = useRef<LocationMapHandle | null>(null);
   const hasManuallySelectedLocation = useRef(false);
@@ -206,43 +216,60 @@ export default function LocationScreen(): JSX.Element {
   };
 
   // Upload one photo or video to its report-specific Storage path.
-  const uploadReportMedia = async (
-    uri: string,
-    reportId: string,
-    mediaType: "image" | "video",
-    index: number,
-  ) => {
-    const user = auth.currentUser;
+ // Upload one photo or video to its report-specific Storage path.
+const uploadReportMedia = async (
+  uri: string,
+  reportId: string,
+  mediaType: "image" | "video",
+  index: number,
+  extension: "mp4" | "webm" = "mp4",
+) => {
+  const user = auth.currentUser;
 
-    if (!user) {
-      throw new Error("You must be signed in to upload a report.");
+  if (!user) {
+    throw new Error("You must be signed in to upload a report.");
+  }
+
+  let mediaBytes: Uint8Array;
+
+  if (Platform.OS === "web") {
+    const response = await fetch(uri);
+
+    if (!response.ok) {
+      throw new Error("Could not read the selected media file.");
     }
 
+    const blob = await response.blob();
+    mediaBytes = new Uint8Array(await blob.arrayBuffer());
+  } else {
     const file = new File(uri);
-const mediaBytes = new Uint8Array(await file.arrayBuffer());
+    mediaBytes = new Uint8Array(await file.arrayBuffer());
+  }
 
-if (mediaBytes.length === 0) {
-  throw new Error("The captured media file is empty.");
-}
+  if (mediaBytes.length === 0) {
+    throw new Error("The captured media file is empty.");
+  }
 
-    const extension = mediaType === "image" ? "jpg" : "mp4";
-    const contentType =
-      mediaType === "image" ? "image/jpeg" : "video/mp4";
+  const contentType =
+    mediaType === "image"
+      ? "image/jpeg"
+      : extension === "webm"
+        ? "video/webm"
+        : "video/mp4";
 
-    const filePath =
-      mediaType === "image"
-        ? `reports/${user.uid}/${reportId}/image-${index}.jpg`
-        : `reports/${user.uid}/${reportId}/video.mp4`;
+  const filePath =
+    mediaType === "image"
+      ? `reports/${user.uid}/${reportId}/image-${index}.jpg`
+      : `reports/${user.uid}/${reportId}/video.${extension}`;
 
-    const fileReference = storageRef(storage, filePath);
+  const fileReference = storageRef(storage, filePath);
 
-    await uploadBytes(fileReference, mediaBytes, {
-      contentType,
-    });
+  await uploadBytes(fileReference, mediaBytes, {
+    contentType,
+  });
 
-    return fileReference;
-  };
-
+  return fileReference;
+};
   // Submit the report.
   const submitReport = async () => {
     const reportDescription = description.trim();
@@ -298,14 +325,19 @@ if (mediaBytes.length === 0) {
       // Generate one report ID for all its uploaded media.
       const reportId = doc(collection(db, "reports")).id;
 
-      // Upload all photos.
-      const imageReferences = await Promise.all(
-        capturedPhotoUris.map((uri, index) =>
-          uploadReportMedia(uri, reportId, "image", index),
-        ),
-      );
+    // Upload all photos to Firebase Storage.
+const imageReferences = await Promise.all(
+  capturedPhotoUris.map((uri, index) =>
+    uploadReportMedia(uri, reportId, "image", index),
+  ),
+);
 
-      uploadedFiles.push(...imageReferences);
+uploadedFiles.push(...imageReferences);
+
+// Get the download URLs for the uploaded images.
+const imageUrls = await Promise.all(
+  imageReferences.map((reference) => getDownloadURL(reference)),
+);
 
       // Upload the video if one was recorded.
       if (capturedVideoUri) {
@@ -314,6 +346,7 @@ if (mediaBytes.length === 0) {
           reportId,
           "video",
           0,
+          videoFormat,
         );
 
         uploadedFiles.push(videoReference);
@@ -322,16 +355,18 @@ if (mediaBytes.length === 0) {
       // Send the report information to the backend.
       // The backend uses reportId, imageCount and hasVideo to verify
       // the uploaded files in Firebase Storage.
-      const reportInput = {
-        reportId,
-        description: reportDescription,
-        wasteType,
-        latitude: coordinates.latitude,
-        longitude: coordinates.longitude,
-        siteName: siteName.trim(),
-        imageCount: capturedPhotoUris.length,
-        hasVideo: Boolean(capturedVideoUri),
-      } as CreateReportInput;
+    const reportInput = {
+  reportId,
+  description: reportDescription,
+  wasteType,
+  latitude: coordinates.latitude,
+  longitude: coordinates.longitude,
+  siteName: siteName.trim(),
+  imageCount: capturedPhotoUris.length,
+  imageUrls,
+  hasVideo: Boolean(capturedVideoUri),
+  videoExtension: videoFormat,
+} as CreateReportInput;
 
       const report = await createReport(reportInput);
 
