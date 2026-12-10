@@ -1,5 +1,5 @@
-import { FontAwesomeIcon } from '@fortawesome/react-native-fontawesome';
 import { faCheck, faEye, faEyeSlash } from '@fortawesome/free-solid-svg-icons';
+import { FontAwesomeIcon } from '@fortawesome/react-native-fontawesome';
 import { useRouter } from 'expo-router';
 import { JSX, useState } from 'react';
 import {
@@ -165,7 +165,7 @@ export function FirstPage(): JSX.Element {
           break;
       }
 
-      console.error('Authentication error:', error.code, error.message);
+      console.error('Wrong Password/Email:', error.code, error.message);
 
       Alert.alert(
         isCreatingAccount ? 'Registration failed' : 'Login failed',

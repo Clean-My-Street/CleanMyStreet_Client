@@ -1,3 +1,4 @@
+
 {
   "expo": {
     "name": "CleanMyStreet",
@@ -21,6 +22,10 @@
         "backgroundImage": "./assets/images/cleanmystreet.png",
         "monochromeImage": "./assets/images/cleanmystreet.png"
       },
+      "permissions": [
+        "CAMERA",
+        "RECORD_AUDIO"
+      ],
       "predictiveBackGestureEnabled": false,
       "package": "com.cleanmystreet.app"
     },
@@ -43,6 +48,7 @@
       "expo-asset",
       "expo-image",
       "expo-status-bar",
+      "expo-video",
       [
         "expo-notifications",
         {
@@ -59,8 +65,8 @@
         "expo-camera",
         {
           "cameraPermission": "Allow CleanMyStreet to take a photo of a reported dumping site.",
-          "microphonePermission": false,
-          "recordAudioAndroid": false
+          "microphonePermission": "Allow CleanMyStreet to record audio with videos.",
+          "recordAudioAndroid": true
         }
       ],
       [

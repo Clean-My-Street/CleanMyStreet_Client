@@ -1,125 +1,197 @@
+
 import {
-  faBookmark,
   faHome,
   faNewspaper,
-  faUsers
+  faUsers,
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
 import { useRouter } from "expo-router";
-import { JSX, useEffect, useMemo, useState } from "react";
+import { useVideoPlayer, VideoView } from "expo-video";
+import { doc, onSnapshot } from "firebase/firestore";
+import {
+  ComponentProps,
+  JSX,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import {
   ActivityIndicator,
   Image,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { SearchBar } from "../components/SearchBar";
-import { matchesSearch } from "../utils/search";
 import { ProfileNavButton } from "../components/ProfileNavButton";
-import { useDeviceLocation } from "../hooks/useDeviceLocation";
-import { useSavedItems } from "../hooks/useSavedItems";
+import { SearchBar } from "../components/SearchBar";
+import WebMap from "../components/WebMap";
 import {
-  siteStatusText,
-  siteTitle,
-  subscribeSites,
-  type Site,
-  type SiteStatus,
-} from "../services/reportService";
-import { subscribeNewsArticles, type NewsArticle } from "../services/newsService";
-import { distanceKm, formatDistance } from "../utils/distance";
-import { formatRelativeTime } from "../utils/formatRelativeTime";
+  getApiErrorMessage,
+  getReports,
+  Report,
+} from "../services/api";
+import { auth, db } from "../services/firebase";
 
 type ViewMode = "Map" | "List";
+type Status = "Reported" | "Funding" | "Scheduled" | "Cleaned";
 
-type Status = SiteStatus;
+const filters: Status[] = [
+  "Reported",
+  "Funding",
+  "Scheduled",
+  "Cleaned",
+];
 
-type SiteWithDistance = Site & { distanceKm: number | null };
-
-const filters: Status[] = ["Reported", "Funding", "Scheduled", "Cleaned"];
+function getDisplayStatus(status: string): Status {
+  switch (status.toLowerCase()) {
+    case "funding":
+      return "Funding";
+    case "scheduled":
+      return "Scheduled";
+    case "cleaned":
+      return "Cleaned";
+    default:
+      return "Reported";
+  }
+}
 
 export default function Sites(): JSX.Element {
   const router = useRouter();
-  const savedItemsState = useSavedItems();
-  const deviceLocation = useDeviceLocation();
+  const user = auth.currentUser;
 
   const [viewMode, setViewMode] = useState<ViewMode>("Map");
   const [activeFilter, setActiveFilter] = useState<Status | "All">("All");
-  const [search, setSearch] = useState("");
-  const [sites, setSites] = useState<Site[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [retryCount, setRetryCount] = useState(0);
-  const [articles, setArticles] = useState<NewsArticle[]>([]);
-  const [areArticlesLoading, setAreArticlesLoading] = useState(true);
-  const [articlesError, setArticlesError] = useState<string | null>(null);
-  const [articlesRetryCount, setArticlesRetryCount] = useState(0);
-
-  useEffect(() => {
-    setAreArticlesLoading(true);
-    setArticlesError(null);
-    return subscribeNewsArticles(
-      (nextArticles) => {
-        setArticles(nextArticles);
-        setArticlesError(null);
-        setAreArticlesLoading(false);
-      },
-      (loadError) => {
-        setArticlesError(loadError.message);
-        setAreArticlesLoading(false);
-      },
-    );
-  }, [articlesRetryCount]);
-
-  useEffect(() => {
-    setIsLoading(true);
-    setError(null);
-    return subscribeSites(
-      (nextSites) => {
-        setSites(nextSites);
-        setIsLoading(false);
-      },
-      (loadError) => {
-        setError(loadError.message);
-        setIsLoading(false);
-      },
-    );
-  }, [retryCount]);
-
-  // Nearest first when the device location is known, otherwise newest first.
-  const sitesWithDistance = useMemo<SiteWithDistance[]>(() => {
-    const location = deviceLocation.location;
-    const withDistance = sites.map((site) => ({
-      ...site,
-      distanceKm: location ? distanceKm(location, site) : null,
-    }));
-    if (location) {
-      withDistance.sort(
-        (first, second) => (first.distanceKm ?? 0) - (second.distanceKm ?? 0),
-      );
-    }
-    return withDistance;
-  }, [deviceLocation.location, sites]);
-
-  const filteredSites = sitesWithDistance.filter(
-    (site) =>
-      (activeFilter === "All" || site.siteStatus === activeFilter) &&
-      matchesSearch(search, site.siteName, site.description, site.wasteType),
+  const [reports, setReports] = useState<Report[]>([]);
+  const [selectedReport, setSelectedReport] = useState<Report | null>(null);
+  const [profilePictureUrl, setProfilePictureUrl] = useState<string | null>(
+    null,
   );
+  const [isLoading, setIsLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [errorMessage, setErrorMessage] = useState("");
 
-  const describeDistance = (site: SiteWithDistance) => {
-    if (site.distanceKm !== null) {
-      return `${formatDistance(site.distanceKm)} from you`;
+  // Load reports from the backend.
+  const loadReports = useCallback(async () => {
+    try {
+      setErrorMessage("");
+
+      const savedReports = await getReports();
+
+      console.log(
+        "REPORT MEDIA DEBUG:",
+        savedReports.map((report) => ({
+          id: report.id,
+          imageUrl: report.imageUrl,
+          imageUrls: report.imageUrls,
+          imageCount: report.imageUrls?.length,
+          videoUrl: report.videoUrl,
+        })),
+      );
+
+      setReports(savedReports);
+    } catch (error) {
+      console.error("Error loading reports:", error);
+
+      setErrorMessage(
+        getApiErrorMessage(error, "Could not load dumping-site reports."),
+      );
+    } finally {
+      setIsLoading(false);
+      setIsRefreshing(false);
     }
-    const reported = formatRelativeTime(site.createdAt);
-    return `Reported ${
-      reported === "Just now" || reported === "Yesterday"
-        ? reported.toLowerCase()
-        : reported
-    }`;
+  }, []);
+
+  useEffect(() => {
+    loadReports();
+  }, [loadReports]);
+
+  // Listen for changes to the user's profile picture.
+  useEffect(() => {
+    if (!user) {
+      setProfilePictureUrl(null);
+      return;
+    }
+
+    const userRef = doc(db, "users", user.uid);
+
+    const unsubscribe = onSnapshot(
+      userRef,
+      (snapshot) => {
+        if (snapshot.exists()) {
+          const savedUrl = snapshot.data().profilePictureUrl;
+
+          setProfilePictureUrl(
+            typeof savedUrl === "string" && savedUrl.trim() !== ""
+              ? savedUrl
+              : null,
+          );
+        } else {
+          setProfilePictureUrl(null);
+        }
+      },
+      (error) => {
+        console.error("Error loading profile picture:", error);
+      },
+    );
+
+    return unsubscribe;
+  }, [user?.uid]);
+
+  const refreshReports = () => {
+    setIsRefreshing(true);
+    loadReports();
+  };
+
+  // Filter reports according to their status.
+  const filteredReports =
+    activeFilter === "All"
+      ? reports
+      : reports.filter(
+          (report) => getDisplayStatus(report.status) === activeFilter,
+        );
+
+  // Keep the selected report only if it is still visible.
+  const visibleSelectedReport =
+    selectedReport &&
+    filteredReports.some((report) => report.id === selectedReport.id)
+      ? selectedReport
+      : null;
+
+  // Support both multiple-image and older single-image reports.
+  const selectedImages = useMemo(() => {
+    if (!visibleSelectedReport) return [];
+
+    const images =
+      Array.isArray(visibleSelectedReport.imageUrls) &&
+      visibleSelectedReport.imageUrls.length > 0
+        ? visibleSelectedReport.imageUrls
+        : visibleSelectedReport.imageUrl
+          ? [visibleSelectedReport.imageUrl]
+          : [];
+
+    return [
+      ...new Set(
+        images.filter(
+          (url) => typeof url === "string" && url.trim() !== "",
+        ),
+      ),
+    ].slice(0, 10);
+  }, [visibleSelectedReport]);
+
+  const selectedVideoUrl = visibleSelectedReport?.videoUrl || null;
+
+  // Create the video player for the selected report.
+  const videoPlayer = useVideoPlayer(selectedVideoUrl, (player) => {
+    player.loop = false;
+  });
+
+  const selectReport = (report: Report) => {
+    setSelectedReport(report);
   };
 
   return (
@@ -130,6 +202,7 @@ export default function Sites(): JSX.Element {
           <Pressable onPress={() => router.back()}>
             <Text style={styles.backIcon}>‹</Text>
           </Pressable>
+
           <View style={styles.logoMark}>
             <Image
               source={require("../../assets/images/cleanmystreet.png")}
@@ -138,6 +211,7 @@ export default function Sites(): JSX.Element {
           </View>
 
           <Text style={styles.headerTitle}>Map & Nearby Sites</Text>
+
           <Pressable
             style={styles.reportSiteButton}
             onPress={() => router.push("/reportdumping")}
@@ -151,6 +225,12 @@ export default function Sites(): JSX.Element {
         <ScrollView
           showsVerticalScrollIndicator={false}
           contentContainerStyle={styles.scrollContent}
+          refreshControl={
+            <RefreshControl
+              refreshing={isRefreshing}
+              onRefresh={refreshReports}
+            />
+          }
         >
           {/* MAP / LIST TOGGLE */}
           <View style={styles.viewToggle}>
@@ -239,217 +319,216 @@ export default function Sites(): JSX.Element {
             ))}
           </ScrollView>
 
-          {/* MAP */}
-          <View style={styles.mapBox}>
-            <Text style={styles.mapIcon}>⌖</Text>
-
-            <Text style={styles.mapTitle}>Map</Text>
-
-            <Text style={styles.mapSubtitle}>
-              Nearby dumping sites will appear here
-            </Text>
-          </View>
-
-          <View style={styles.latestNewsSection}>
-            <View style={styles.latestNewsHeadingRow}>
-              <Text style={styles.latestNewsHeading}>Latest news</Text>
-              <Pressable onPress={() => router.push("/news")}>
-                <Text style={styles.latestNewsLink}>View all</Text>
-              </Pressable>
+          {/* MAP OR LIST */}
+          {viewMode === "Map" ? (
+            <WebMap
+              reports={filteredReports}
+              selectedReport={visibleSelectedReport}
+              onMarkerPress={selectReport}
+            />
+          ) : (
+            <View style={styles.mapBox}>
+              <Text style={styles.mapIcon}>⌖</Text>
+              <Text style={styles.mapTitle}>
+                {filteredReports.length} Reported Sites
+              </Text>
+              <Text style={styles.mapSubtitle}>
+                Select a site below to view its photos and video.
+              </Text>
             </View>
-            {areArticlesLoading ? (
-              <ActivityIndicator color="#36B86B" />
-            ) : articlesError ? (
-              <View>
-                <Text style={styles.latestNewsEmpty}>
-                  News articles could not be loaded: {articlesError}
-                </Text>
+          )}
+
+          {/* SELECTED REPORT DETAILS */}
+          {visibleSelectedReport && (
+            <View style={styles.selectedReportCard}>
+              <View style={styles.selectedHeader}>
+                <View style={styles.selectedReportInfo}>
+                  <Text style={styles.siteName}>
+                    {visibleSelectedReport.wasteType || "Dumping Site"}
+                  </Text>
+
+                  <Text style={styles.description}>
+                    {visibleSelectedReport.description}
+                  </Text>
+
+                  <Text style={styles.distance}>
+                    Status: {getDisplayStatus(visibleSelectedReport.status)}
+                  </Text>
+
+                  {visibleSelectedReport.latitude !== null &&
+                    visibleSelectedReport.longitude !== null && (
+                      <Text style={styles.distance}>
+                        GPS: {visibleSelectedReport.latitude.toFixed(5)},{" "}
+                        {visibleSelectedReport.longitude.toFixed(5)}
+                      </Text>
+                    )}
+                </View>
+
                 <Pressable
-                  onPress={() => setArticlesRetryCount((count) => count + 1)}
-                  accessibilityRole="button"
+                  onPress={() => setSelectedReport(null)}
+                  accessibilityLabel="Close selected report"
                 >
-                  <Text style={styles.latestNewsLink}>Try again</Text>
+                  <Text style={styles.closeSelectedReport}>✕</Text>
                 </Pressable>
               </View>
-            ) : articles.length === 0 ? (
-              <Text style={styles.latestNewsEmpty}>No published news articles yet.</Text>
-            ) : articles.slice(0, 3).map((article) => (
-              <Pressable
-                key={article.id}
-                style={styles.latestNewsCard}
-                onPress={() => router.push("/news")}
-                accessibilityRole="button"
-                accessibilityLabel={`Read ${article.title} in News`}
-              >
-                {article.imageUrl ? (
-                  <Image source={{ uri: article.imageUrl }} style={styles.latestNewsImage} />
-                ) : null}
-                <View style={styles.latestNewsText}>
-                  <Text style={styles.latestNewsTitle} numberOfLines={2}>{article.title}</Text>
-                  <Text style={styles.latestNewsSummary} numberOfLines={2}>{article.story}</Text>
+
+              {/* PHOTO GALLERY */}
+              <Text style={styles.mediaHeading}>
+                Photos ({selectedImages.length}/10)
+              </Text>
+
+              {selectedImages.length > 0 ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.mediaGallery}
+                >
+                  {selectedImages.map((url, index) => (
+                    <Image
+                      key={`${url}-${index}`}
+                      source={{ uri: url }}
+                      style={styles.galleryImage}
+                      resizeMode="cover"
+                    />
+                  ))}
+                </ScrollView>
+              ) : (
+                <View style={styles.noMedia}>
+                  <Text style={styles.imageText}>No photos attached</Text>
                 </View>
-              </Pressable>
-            ))}
-          </View>
+              )}
+
+              {/* VIDEO PLAYER */}
+              {selectedVideoUrl ? (
+                <View style={styles.videoSection}>
+                  <Text style={styles.mediaHeading}>Recorded video</Text>
+
+                 <VideoView
+  player={
+    videoPlayer as unknown as ComponentProps<typeof VideoView>["player"]
+  }
+  style={styles.videoPlayer}
+  nativeControls
+  contentFit="contain"
+/>
+                </View>
+              ) : (
+                <Text style={styles.noVideoText}>No video attached</Text>
+              )}
+            </View>
+          )}
 
           {/* NEARBY SITES PANEL */}
           <View style={styles.nearbyPanel}>
             <Text style={styles.nearbyTitle}>
-              {isLoading
-                ? "Loading sites..."
-                : `${filteredSites.length} ${
-                    filteredSites.length === 1 ? "Site" : "Sites"
-                  }${deviceLocation.location ? " Nearby" : ""}`}
+              {filteredReports.length} Sites
             </Text>
 
             <Text style={styles.panelSubtitle}>
-              {deviceLocation.status === "denied"
-                ? "Allow location access to sort sites by distance. Showing newest reports first."
-                : viewMode === "Map"
-                  ? "View nearby sites on the map or browse the list below"
-                  : "Browse all reported dumping sites"}
+              Reports retrieved from the CleanMyStreet database
             </Text>
 
-            {isLoading && <ActivityIndicator color="#FFFFFF" />}
+            {isLoading ? (
+              <View style={styles.messageContainer}>
+                <ActivityIndicator size="large" color="#FFFFFF" />
+                <Text style={styles.messageText}>Loading reports...</Text>
+              </View>
+            ) : errorMessage ? (
+              <View style={styles.messageContainer}>
+                <Text style={styles.messageText}>{errorMessage}</Text>
 
-            {!isLoading && error && (
-              <View style={styles.panelMessage}>
-                <Text style={styles.panelMessageTitle}>
-                  Could not load sites
-                </Text>
-                <Text style={styles.panelMessageText}>{error}</Text>
                 <Pressable
-                  style={styles.panelButton}
-                  onPress={() => setRetryCount((count) => count + 1)}
-                  accessibilityRole="button"
+                  style={styles.retryButton}
+                  onPress={loadReports}
                 >
-                  <Text style={styles.panelButtonText}>Try again</Text>
+                  <Text style={styles.retryButtonText}>Try again</Text>
                 </Pressable>
               </View>
-            )}
-
-            {!isLoading && !error && filteredSites.length === 0 && (
-              <View style={styles.panelMessage}>
-                <Text style={styles.panelMessageTitle}>
-                  {activeFilter === "All"
-                    ? "No sites reported yet"
-                    : `No ${activeFilter.toLowerCase()} sites`}
+            ) : filteredReports.length === 0 ? (
+              <View style={styles.messageContainer}>
+                <Text style={styles.messageText}>No reports found.</Text>
+                <Text style={styles.emptySubText}>
+                  Submitted dumping-site reports will appear here.
                 </Text>
-                <Text style={styles.panelMessageText}>
-                  Seen illegal dumping? Report it and it will appear here.
-                </Text>
-                <Pressable
-                  style={styles.panelButton}
-                  onPress={() => router.push("/reportdumping")}
-                  accessibilityRole="button"
-                >
-                  <Text style={styles.panelButtonText}>Report a site</Text>
-                </Pressable>
               </View>
-            )}
+            ) : (
+              <View style={styles.siteList}>
+                {filteredReports.map((report) => {
+                  const status = getDisplayStatus(report.status);
+                  const thumbnail =
+                    report.imageUrls?.[0] || report.imageUrl || null;
+                  const isSelected =
+                    visibleSelectedReport?.id === report.id;
 
-            {/* SITE LIST */}
-            <View style={styles.siteList}>
-              {filteredSites.map((site) => (
-                <View key={site.id} style={styles.siteCard}>
-                  <View style={styles.siteImage}>
-                    {site.imageUrl ? (
-                      <Image
-                        source={{ uri: site.imageUrl }}
-                        style={styles.siteImagePhoto}
-                        accessibilityLabel={`Photo of ${siteTitle(site)}`}
-                      />
-                    ) : (
-                      <Text style={styles.imageText}>No photo</Text>
-                    )}
-                  </View>
-
-                  {/* SITE INFORMATION */}
-                  <View style={styles.siteInfo}>
-                    <Text style={styles.siteName} numberOfLines={1}>
-                      {siteTitle(site)}
-                    </Text>
-
-                    <Text style={styles.distance}>
-                      {describeDistance(site)} · {site.wasteType}
-                    </Text>
-
-                    <View style={styles.badgeRow}>
-                      <View
-                        style={[
-                          styles.statusBadge,
-                          getStatusStyle(site.siteStatus),
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.statusText,
-                            getStatusTextStyle(site.siteStatus),
-                          ]}
-                        >
-                          {siteStatusText(site)}
-                        </Text>
-                      </View>
-                      {site.isOwn && (
-                        <View style={[styles.statusBadge, styles.ownBadge]}>
-                          <Text style={[styles.statusText, styles.ownBadgeText]}>
-                            Your report
-                          </Text>
+                  return (
+                    <Pressable
+                      key={report.id}
+                      style={[
+                        styles.siteCard,
+                        isSelected && styles.selectedSiteCard,
+                      ]}
+                      onPress={() => selectReport(report)}
+                    >
+                      {thumbnail ? (
+                        <Image
+                          source={{ uri: thumbnail }}
+                          style={styles.siteImage}
+                          resizeMode="cover"
+                        />
+                      ) : (
+                        <View style={styles.siteImage}>
+                          <Text style={styles.imageText}>No image</Text>
                         </View>
                       )}
-                    </View>
-                  </View>
-                  <Pressable
-                    style={styles.saveButton}
-                    onPress={() =>
-                      void savedItemsState.toggleSavedItem({
-                        itemId: site.id,
-                        type: "site",
-                        title: siteTitle(site),
-                        detail: `${site.wasteType} · ${siteStatusText(site)}`,
-                      })
-                    }
-                    disabled={
-                      savedItemsState.isLoading ||
-                      savedItemsState.isPending({
-                        itemId: site.id,
-                        type: "site",
-                      })
-                    }
-                    accessibilityRole="button"
-                    accessibilityLabel={`${
-                      savedItemsState.isSaved({
-                        itemId: site.id,
-                        type: "site",
-                      })
-                        ? "Remove"
-                        : "Save"
-                    } ${siteTitle(site)}`}
-                  >
-                    <FontAwesomeIcon
-                      icon={faBookmark}
-                      size={15}
-                      color={
-                        savedItemsState.isSaved({
-                          itemId: site.id,
-                          type: "site",
-                        })
-                          ? "#1F7A3F"
-                          : "#68706A"
-                      }
-                    />
-                    <Text style={styles.saveButtonText}>
-                      {savedItemsState.isSaved({
-                        itemId: site.id,
-                        type: "site",
-                      })
-                        ? "Saved"
-                        : "Save"}
-                    </Text>
-                  </Pressable>
-                </View>
-              ))}
-            </View>
+
+                      <View style={styles.siteInfo}>
+                        <Text style={styles.siteName}>
+                          {report.wasteType || "Dumping Site"}
+                        </Text>
+
+                        <Text style={styles.distance}>
+                          {report.latitude !== null &&
+                          report.longitude !== null
+                            ? `GPS: ${report.latitude.toFixed(5)}, ${report.longitude.toFixed(5)}`
+                            : "GPS coordinates unavailable"}
+                        </Text>
+
+                        <Text style={styles.description}>
+                          {report.description}
+                        </Text>
+
+                        <View
+                          style={[
+                            styles.statusBadge,
+                            getStatusStyle(status),
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.statusText,
+                              getStatusTextStyle(status),
+                            ]}
+                          >
+                            {status}
+                          </Text>
+                        </View>
+
+                        {report.createdAt && (
+                          <Text style={styles.dateText}>
+                            Submitted:{" "}
+                            {new Date(report.createdAt).toLocaleDateString()}
+                          </Text>
+                        )}
+
+                        <Text style={styles.selectSiteText}>
+                          {isSelected ? "Selected" : "Tap to view media"}
+                        </Text>
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
           </View>
         </ScrollView>
 
@@ -461,6 +540,7 @@ export default function Sites(): JSX.Element {
           >
             <FontAwesomeIcon icon={faHome} size={20} color="#124A2A" />
           </Pressable>
+
           <Pressable
             onPress={() => router.push("/news")}
             accessibilityLabel="View News"
@@ -474,12 +554,14 @@ export default function Sites(): JSX.Element {
           >
             <Text style={styles.addButtonText}>+</Text>
           </Pressable>
+
           <Pressable
             onPress={() => router.push("/community")}
             accessibilityLabel="Open community messages"
           >
             <FontAwesomeIcon icon={faUsers} size={20} color="#124A2A" />
           </Pressable>
+
           <ProfileNavButton />
         </View>
       </View>
@@ -487,65 +569,31 @@ export default function Sites(): JSX.Element {
   );
 }
 
-/* STATUS BACKGROUND COLORS */
-
+// STATUS BACKGROUND COLORS
 function getStatusStyle(status: Status) {
   switch (status) {
     case "Funding":
-      return {
-        backgroundColor: "#DDF4E5",
-      };
-
+      return { backgroundColor: "#DDF4E5" };
     case "Scheduled":
-      return {
-        backgroundColor: "#FFF0D2",
-      };
-
+      return { backgroundColor: "#FFF0D2" };
     case "Reported":
-      return {
-        backgroundColor: "#E5E5E5",
-      };
-
+      return { backgroundColor: "#E5E5E5" };
     case "Cleaned":
-      return {
-        backgroundColor: "#DDE9FF",
-      };
-
-    default:
-      return {
-        backgroundColor: "#E5E5E5",
-      };
+      return { backgroundColor: "#DDE9FF" };
   }
 }
 
-/* STATUS TEXT COLORS */
-
+// STATUS TEXT COLORS
 function getStatusTextStyle(status: Status) {
   switch (status) {
     case "Funding":
-      return {
-        color: "#1F7A3F",
-      };
-
+      return { color: "#1F7A3F" };
     case "Scheduled":
-      return {
-        color: "#A66A00",
-      };
-
+      return { color: "#A66A00" };
     case "Reported":
-      return {
-        color: "#555555",
-      };
-
+      return { color: "#555555" };
     case "Cleaned":
-      return {
-        color: "#315C9B",
-      };
-
-    default:
-      return {
-        color: "#555555",
-      };
+      return { color: "#315C9B" };
   }
 }
 
@@ -554,82 +602,20 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "#FFFFFF",
   },
-
   screen: {
     flex: 1,
     backgroundColor: "#FFFFFF",
   },
-
   scrollContent: {
     paddingHorizontal: 16,
     paddingBottom: 30,
   },
-
-  latestNewsSection: {
-    marginTop: 16,
-    marginBottom: 18,
-    padding: 14,
-    borderRadius: 14,
-    backgroundColor: "#F3F8F4",
-  },
-  latestNewsHeadingRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    marginBottom: 8,
-  },
-  latestNewsHeading: {
-    color: "#17201A",
-    fontSize: 16,
-    fontWeight: "700",
-  },
-  latestNewsLink: {
-    color: "#1F7A3F",
-    fontSize: 12,
-    fontWeight: "700",
-  },
-  latestNewsEmpty: {
-    color: "#68706A",
-    fontSize: 12,
-    paddingVertical: 8,
-  },
-  latestNewsCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    paddingVertical: 8,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: "#D8E4DA",
-  },
-  latestNewsImage: {
-    width: 54,
-    height: 54,
-    borderRadius: 8,
-  },
-  latestNewsText: {
-    flex: 1,
-    gap: 4,
-  },
-  latestNewsTitle: {
-    color: "#17201A",
-    fontSize: 13,
-    fontWeight: "700",
-  },
-  latestNewsSummary: {
-    color: "#68706A",
-    fontSize: 11,
-    lineHeight: 15,
-  },
-
-  /* HEADER */
-
   header: {
-    height: 55,
+    minHeight: 55,
     paddingHorizontal: 16,
     flexDirection: "row",
     alignItems: "center",
   },
-
   logoMark: {
     width: 30,
     height: 30,
@@ -639,24 +625,17 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     marginLeft: 13,
   },
-
   backIcon: {
     color: "#17201A",
     fontSize: 32,
     lineHeight: 32,
     marginRight: 8,
   },
-  logoText: {
-    color: "#FFFFFF",
-    fontSize: 9,
-    fontWeight: "800",
-  },
   logo: {
     width: 30,
     height: 30,
     resizeMode: "contain",
   },
-
   headerTitle: {
     flex: 1,
     color: "#17201A",
@@ -664,76 +643,17 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     marginLeft: 9,
   },
-
   reportSiteButton: {
     backgroundColor: "#1F7A3F",
     borderRadius: 16,
     paddingHorizontal: 12,
     paddingVertical: 7,
   },
-
   reportSiteButtonText: {
     color: "#FFFFFF",
     fontSize: 11,
     fontWeight: "700",
   },
-
-  panelMessage: {
-    backgroundColor: "rgba(255, 255, 255, 0.12)",
-    borderRadius: 12,
-    padding: 14,
-    alignItems: "center",
-    gap: 6,
-  },
-
-  panelMessageTitle: {
-    color: "#FFFFFF",
-    fontSize: 13,
-    fontWeight: "700",
-  },
-
-  panelMessageText: {
-    color: "#D9F1E1",
-    fontSize: 10,
-    textAlign: "center",
-  },
-
-  panelButton: {
-    marginTop: 4,
-    backgroundColor: "#FFFFFF",
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-  },
-
-  panelButtonText: {
-    color: "#1F7A3F",
-    fontSize: 11,
-    fontWeight: "700",
-  },
-
-  siteImagePhoto: {
-    width: "100%",
-    height: "100%",
-    borderRadius: 9,
-  },
-
-  badgeRow: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 6,
-  },
-
-  ownBadge: {
-    backgroundColor: "#FFFFFF",
-  },
-
-  ownBadgeText: {
-    color: "#1F7A3F",
-  },
-
-  /* MAP / LIST */
-
   viewToggle: {
     flexDirection: "row",
     backgroundColor: "#EDEDED",
@@ -742,7 +662,6 @@ const styles = StyleSheet.create({
     marginTop: 8,
     marginBottom: 12,
   },
-
   viewButton: {
     flex: 1,
     height: 38,
@@ -750,28 +669,21 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-
   activeViewButton: {
     backgroundColor: "#1F7A3F",
   },
-
   viewButtonText: {
     color: "#17201A",
     fontSize: 12,
     fontWeight: "600",
   },
-
   activeViewText: {
     color: "#FFFFFF",
   },
-
-  /* FILTER */
-
   filterContainer: {
     gap: 7,
     paddingBottom: 12,
   },
-
   filterButton: {
     height: 34,
     paddingHorizontal: 14,
@@ -780,23 +692,17 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-
   activeFilterButton: {
     backgroundColor: "#17201A",
   },
-
   filterText: {
     color: "#17201A",
     fontSize: 10,
     fontWeight: "600",
   },
-
   activeFilterText: {
     color: "#FFFFFF",
   },
-
-  /* MAP */
-
   mapBox: {
     height: 245,
     backgroundColor: "#E3E3E3",
@@ -804,108 +710,113 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-
   mapIcon: {
     color: "#1F7A3F",
     fontSize: 45,
     marginBottom: 5,
   },
-
   mapTitle: {
     color: "#17201A",
     fontSize: 15,
     fontWeight: "700",
   },
-
   mapSubtitle: {
     color: "#68706A",
     fontSize: 10,
     marginTop: 4,
+    textAlign: "center",
   },
-
-  /* NEARBY PANEL */
-
   nearbyPanel: {
     backgroundColor: "#1F7A3F",
     borderRadius: 18,
-    marginTop: -25,
+    marginTop: 12,
     padding: 16,
     paddingBottom: 22,
     minHeight: 300,
   },
-
   nearbyTitle: {
     color: "#FFFFFF",
     fontSize: 18,
     fontWeight: "700",
   },
-
   panelSubtitle: {
     color: "#D9F1E1",
     fontSize: 10,
     marginTop: 4,
     marginBottom: 14,
   },
-
-  /* SITE CARD */
-
+  messageContainer: {
+    alignItems: "center",
+    paddingVertical: 25,
+    gap: 10,
+  },
+  messageText: {
+    color: "#FFFFFF",
+    fontSize: 12,
+    textAlign: "center",
+  },
+  emptySubText: {
+    color: "#D9F1E1",
+    fontSize: 10,
+    textAlign: "center",
+  },
+  retryButton: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 7,
+    paddingVertical: 9,
+    paddingHorizontal: 18,
+  },
+  retryButtonText: {
+    color: "#1F7A3F",
+    fontSize: 11,
+    fontWeight: "700",
+  },
   siteList: {
     gap: 10,
   },
-
   siteCard: {
-    minHeight: 88,
+    minHeight: 100,
     backgroundColor: "#E5E8E5",
     borderRadius: 12,
     padding: 9,
     flexDirection: "row",
   },
-
+  selectedSiteCard: {
+    borderWidth: 2,
+    borderColor: "#FFD700",
+  },
   siteImage: {
-    width: 68,
-    height: 68,
+    width: 78,
+    height: 78,
     borderRadius: 9,
     backgroundColor: "#C7CBC7",
     alignItems: "center",
     justifyContent: "center",
   },
-
   imageText: {
     color: "#777D78",
     fontSize: 9,
   },
-
   siteInfo: {
     flex: 1,
     marginLeft: 11,
     justifyContent: "center",
   },
-  saveButton: {
-    alignSelf: "center",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 4,
-    minWidth: 44,
-    paddingVertical: 8,
-  },
-  saveButtonText: {
-    color: "#68706A",
-    fontSize: 8,
-    fontWeight: "600",
-  },
-
   siteName: {
     color: "#17201A",
     fontSize: 13,
     fontWeight: "700",
   },
-
   distance: {
     color: "#68706A",
     fontSize: 9,
     marginTop: 4,
   },
-
+  description: {
+    color: "#17201A",
+    fontSize: 10,
+    marginTop: 5,
+  },
   statusBadge: {
     alignSelf: "flex-start",
     borderRadius: 9,
@@ -913,14 +824,78 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     marginTop: 7,
   },
-
   statusText: {
     fontSize: 8,
     fontWeight: "700",
   },
-
-  /* BOTTOM NAVIGATION */
-
+  dateText: {
+    color: "#68706A",
+    fontSize: 9,
+    marginTop: 5,
+  },
+  selectSiteText: {
+    color: "#1F7A3F",
+    fontSize: 9,
+    fontWeight: "700",
+    marginTop: 6,
+  },
+  selectedReportCard: {
+    backgroundColor: "#E5E8E5",
+    borderRadius: 12,
+    padding: 12,
+    marginTop: 12,
+  },
+  selectedHeader: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+  },
+  selectedReportInfo: {
+    flex: 1,
+  },
+  closeSelectedReport: {
+    color: "#17201A",
+    fontSize: 18,
+    fontWeight: "700",
+    padding: 5,
+  },
+  mediaHeading: {
+    color: "#17201A",
+    fontSize: 12,
+    fontWeight: "700",
+    marginTop: 14,
+    marginBottom: 8,
+  },
+  mediaGallery: {
+    gap: 9,
+    paddingBottom: 4,
+  },
+  galleryImage: {
+    width: 170,
+    height: 130,
+    borderRadius: 9,
+    backgroundColor: "#C7CBC7",
+  },
+  noMedia: {
+    height: 90,
+    backgroundColor: "#D5D9D5",
+    borderRadius: 9,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  videoSection: {
+    marginTop: 8,
+  },
+  videoPlayer: {
+    width: "100%",
+    height: 220,
+    backgroundColor: "#17201A",
+    borderRadius: 9,
+  },
+  noVideoText: {
+    color: "#68706A",
+    fontSize: 10,
+    marginTop: 12,
+  },
   bottomNav: {
     minHeight: 68,
     borderTopWidth: 1,
@@ -931,7 +906,6 @@ const styles = StyleSheet.create({
     justifyContent: "space-around",
     paddingHorizontal: 10,
   },
-
   addButton: {
     width: 42,
     height: 42,
@@ -941,7 +915,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-
   addButtonText: {
     color: "#17201A",
     fontSize: 28,

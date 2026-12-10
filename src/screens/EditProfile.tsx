@@ -3,12 +3,11 @@ import { FontAwesomeIcon } from '@fortawesome/react-native-fontawesome';
 import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
 import { updateProfile, verifyBeforeUpdateEmail } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, getDoc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { useEffect, useState } from 'react';
 import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ProfileNavButton } from '../components/ProfileNavButton';
 import { auth, db, storage } from '../services/firebase';
 import { readLocalImage } from '../utils/readLocalImage';
 
@@ -25,6 +24,39 @@ export default function EditProfile() {
   const [homeAddress, setHomeAddress] = useState('');
   const [loadingProfile, setLoadingProfile] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [profilePictureUrl, setProfilePictureUrl] = useState<string | null>(null);
+  
+    useEffect(() => {
+    if (!user) {
+      setProfilePictureUrl(null);
+      return;
+    }
+  
+    const userRef = doc(db, 'users', user.uid);
+  
+    const unsubscribe = onSnapshot(
+      userRef,
+      (snapshot) => {
+        if (snapshot.exists()) {
+          const savedUrl = snapshot.data().profilePictureUrl;
+  
+          setProfilePictureUrl(
+            typeof savedUrl === 'string' && savedUrl.trim() !== ''
+              ? savedUrl
+              : null
+       );
+        } else {
+          setProfilePictureUrl(null);
+        }
+      },
+      (error) => {
+        console.error('Error loading profile picture:', error);
+      }
+    );
+  
+    return unsubscribe;
+  }, [user?.uid]);
+  
 
   useEffect(() => {
     let active = true;
@@ -46,6 +78,7 @@ export default function EditProfile() {
         if (profileSnapshot.exists()) {
   // Get the user's saved profile data from Firestore.
   const profileData = profileSnapshot.data();
+  setHomeAddress(profileData.homeAddress ?? '');
 
   // Load the user's full name.
   if (profileData.fullName) {
@@ -54,6 +87,7 @@ export default function EditProfile() {
     setFullName(user.displayName);
   } else {
     setFullName('');
+    setHomeAddress('');
   }
 
   // Load the user's phone number.
@@ -180,7 +214,6 @@ const handleSave = async () => {
     Alert.alert("Email required", "Please enter your email address.");
     return;
   }
-
   if (!trimmedAddress) {
     Alert.alert("Address required", "Please enter your home address.");
     return;
@@ -329,7 +362,6 @@ const handleSave = async () => {
                 <FontAwesomeIcon icon={faEnvelope} size={16} color="#17201A" />
               </View>
             </View>
-
             <View style={styles.fieldContainer}>
               <Text style={styles.label}>Home Address</Text>
               <View style={styles.inputContainer}>
@@ -349,7 +381,24 @@ const handleSave = async () => {
           <Pressable onPress={() => router.push('/news')} accessibilityLabel="View News"><FontAwesomeIcon icon={faNewspaper} size={20} color="#124A2A" /></Pressable>
           <Pressable style={styles.addButton} onPress={() => router.push('/reportdumping')} accessibilityLabel="Report a dumping site"><Text style={styles.addButtonText}>+</Text></Pressable>
           <Pressable onPress={() => router.push('/community')} accessibilityLabel="Open community messages"><FontAwesomeIcon icon={faComments} size={20} color="#124A2A" /></Pressable>
-          <ProfileNavButton />
+           <Pressable
+                        onPress={() => router.push('/profile')}
+                        accessibilityLabel="View profile"
+                        style={styles.profileNavButton}
+                    >
+                  {profilePictureUrl ? (
+                 <Image
+                source={{ uri: profilePictureUrl }}
+                  style={styles.profileNavImage}
+                  onError={() => {
+                  console.error('Failed to load profile picture image.');
+                  setProfilePictureUrl(null);
+                  }}
+                 />
+               ) : (
+                  <FontAwesomeIcon icon={faUser} size={20} color="#124A2A" />
+                    )}
+                </Pressable>
         </View>
       </View>
     </SafeAreaView>
@@ -384,4 +433,18 @@ const styles = StyleSheet.create({
   bottomNav: { minHeight: 68, borderTopWidth: 1, borderTopColor: '#E8E8E8', backgroundColor: '#FFFFFF', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', paddingHorizontal: 10 },
   addButton: { width: 42, height: 42, borderRadius: 21, borderWidth: 1, borderColor: '#68706A', alignItems: 'center', justifyContent: 'center' },
   addButtonText: { color: '#17201A', fontSize: 28, fontWeight: '300', lineHeight: 30 },
+  profileNavButton: {
+  width: 36,
+  height: 36,
+  alignItems: 'center',
+  justifyContent: 'center',
+},
+
+profileNavImage: {
+  width: 28,
+  height: 28,
+  borderRadius: 14,
+  borderWidth: 1,
+  borderColor: '#36B86B',
+},
 });

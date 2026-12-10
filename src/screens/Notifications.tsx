@@ -1,21 +1,21 @@
 import {
-	faCheck,
-	faHome,
-	faNewspaper,
-	faUsers
+  faCheck,
+  faHome,
+  faNewspaper,
+  faUsers
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
 import { router } from "expo-router";
 import { JSX, useEffect, useMemo, useState } from "react";
 import {
-	ActivityIndicator,
-	Alert,
-	Image,
-	Pressable,
-	ScrollView,
-	StyleSheet,
-	Text,
-	View,
+  ActivityIndicator,
+  Alert,
+  Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ProfileNavButton } from "../components/ProfileNavButton";
@@ -34,7 +34,7 @@ type Category = "All" | "Unread" | "Cleanups" | "Campaigns";
 const categories: Category[] = ["All", "Unread", "Cleanups", "Campaigns"];
 
 export default function Notifications(): JSX.Element {
-  const userId = auth.currentUser?.uid;
+   const userId = auth.currentUser?.uid;
   const [activeCategory, setActiveCategory] = useState<Category>("All");
   const [notifications, setNotifications] = useState<UserNotification[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -63,7 +63,6 @@ export default function Notifications(): JSX.Element {
       },
     );
   }, [retryCount, userId]);
-
   const visibleNotifications = useMemo(
     () =>
       notifications.filter((notification) => {
@@ -239,7 +238,8 @@ export default function Notifications(): JSX.Element {
             onPress={() => router.push("/community")}
             accessibilityLabel="Open community messages"
           >
-            <FontAwesomeIcon icon={faUsers} size={20} color={colors.green} />
+
+             <FontAwesomeIcon icon={faUsers} size={20} color={colors.green} />
           </Pressable>
           <ProfileNavButton />
         </View>
@@ -400,4 +400,18 @@ const styles = StyleSheet.create({
     fontWeight: "300",
     lineHeight: 30,
   },
+ profileNavButton: {
+  width: 36,
+  height: 36,
+  alignItems: 'center',
+  justifyContent: 'center',
+},
+
+profileNavImage: {
+  width: 28,
+  height: 28,
+  borderRadius: 14,
+  borderWidth: 1,
+  borderColor: '#36B86B',
+},
 });

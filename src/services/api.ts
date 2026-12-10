@@ -1,5 +1,5 @@
+
 import axios from 'axios';
-import { getAppCheckToken } from './appCheck';
 import { auth } from './firebase';
 
 const api = axios.create({
@@ -11,39 +11,88 @@ const api = axios.create({
   },
 });
 
+// Attach the Firebase authentication token to API requests.
 api.interceptors.request.use(async (config) => {
   const user = auth.currentUser;
+
   if (!user) {
     throw new Error('You must be signed in to submit this request.');
   }
 
   config.headers.set('Authorization', `Bearer ${await user.getIdToken()}`);
-  const appCheckToken = await getAppCheckToken();
-  if (appCheckToken) {
-    config.headers.set('X-Firebase-AppCheck', appCheckToken);
-  }
+
   return config;
 });
 
-export type CommunityPostCategory = 'Cleanup' | 'Tips' | 'Question';
+export const CONTENT_REPORT_REASONS = [
+  "Spam",
+  "Harassment or bullying",
+  "Hate speech",
+  "Sexual content",
+  "Violence or threats",
+  "False information",
+  "Something else",
+] as const;
+
+export type ContentReportReason =
+  (typeof CONTENT_REPORT_REASONS)[number];
+
+export type ReportableContent =
+  | {
+      contentType: "post";
+      postId: string;
+    }
+  | {
+      contentType: "comment";
+      postId: string;
+      commentId: string;
+    };
+
+// ---------------- REPORT TYPES ----------------
+
+export type WasteType =
+  | 'Household'
+  | 'Construction'
+  | 'Illegal Dumping';
 
 export type CreateReportInput = {
   reportId: string;
   description: string;
   latitude: number;
   longitude: number;
-  wasteType: 'Household' | 'Construction' | 'Illegal Dumping';
+  wasteType: WasteType;
   siteName?: string;
+
+  // Existing single-image support.
+  imageUrl?: string;
+
+  // Multiple-image support.
+  imageUrls?: string[];
+  imageCount?: number;
+
+  // Video support.
+  videoUrl?: string | null;
+  hasVideo?: boolean;
+  videoExtension?: "mp4" | "webm";
 };
 
-export type CommunityComment = {
+export type Report = {
   id: string;
-  postId: string;
-  body: string;
-  authorId: string;
-  authorName: string;
-  createdAt: string;
+  description: string;
+  latitude: number | null;
+  longitude: number | null;
+  imageUrl: string | null;
+  imageUrls: string[];
+  videoUrl: string | null;
+  wasteType: WasteType | string | null;
+  reporterId: string;
+  status: string;
+  createdAt: string | null;
 };
+
+// ---------------- COMMUNITY TYPES ----------------
+
+export type CommunityPostCategory = 'Cleanup' | 'Tips' | 'Question';
 
 export type CommunityPost = {
   id: string;
@@ -53,6 +102,15 @@ export type CommunityPost = {
   authorName: string;
   likes: number;
   commentCount: number;
+  createdAt: string;
+};
+
+export type CommunityComment = {
+  id: string;
+  postId: string;
+  body: string;
+  authorId: string;
+  authorName: string;
   createdAt: string;
 };
 
@@ -78,10 +136,19 @@ export type OzowPaymentSession = {
 
 export const FEATURED_CAMPAIGN_ID = 'musgrave-road-cleanup';
 
-export function getApiErrorMessage(error: unknown, fallback: string): string {
+// ---------------- ERROR HANDLING ----------------
+
+export function getApiErrorMessage(
+  error: unknown,
+  fallback: string,
+): string {
   if (axios.isAxiosError(error)) {
     const responseError = error.response?.data?.error;
-    if (typeof responseError === 'string') return responseError;
+
+    if (typeof responseError === 'string') {
+      return responseError;
+    }
+
     if (!error.response) {
       return 'Could not connect to the server. Check your connection and try again.';
     }
@@ -90,42 +157,92 @@ export function getApiErrorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
+// ---------------- REPORT FUNCTIONS ----------------
+
 export async function createReport(input: CreateReportInput) {
   // The campaign is created when a moderator verifies the report.
   const response = await api.post<{
     id: string;
-    campaignId: null;
-    status: 'pending_verification';
+    campaignId?: string;
+    status: string;
     createdAt: string;
+    imageUrl?: string;
+    imageUrls?: string[];
   }>('/reports', input);
+
+  console.log('BACKEND REPORT RESPONSE:', response.data);
+
   return response.data;
 }
+
+export async function getReports(): Promise<Report[]> {
+  const response = await api.get<Partial<Report>[]>('/reports');
+
+  return response.data.map((report) => {
+    const imageUrls =
+      Array.isArray(report.imageUrls) && report.imageUrls.length > 0
+        ? report.imageUrls
+        : report.imageUrl
+          ? [report.imageUrl]
+          : [];
+
+    return {
+      id: report.id ?? '',
+      description: report.description ?? '',
+      latitude: report.latitude ?? null,
+      longitude: report.longitude ?? null,
+      imageUrl: report.imageUrl ?? imageUrls[0] ?? null,
+      imageUrls,
+      videoUrl: report.videoUrl ?? null,
+      wasteType: report.wasteType ?? null,
+      reporterId: report.reporterId ?? '',
+      status: report.status ?? 'pending',
+      createdAt: report.createdAt ?? null,
+    };
+  });
+}
+
+export async function requestAccountDeletion(): Promise<void> {
+  await api.post('/account/delete');
+}
+
+// ---------------- COMMUNITY FUNCTIONS ----------------
 
 export async function createCommunityPost(input: {
   body: string;
   category: CommunityPostCategory;
 }) {
-  const response = await api.post<CommunityPost>('/community/posts', input);
+  const response = await api.post<CommunityPost>(
+    '/community/posts',
+    input,
+  );
+
   return response.data;
 }
 
-// Sends an empty JSON body: Cloud Functions rejects a POST without one (411).
 export async function toggleCommunityPostLike(postId: string) {
   const response = await api.post<{
     postId: string;
     liked: boolean;
     likes: number;
   }>(`/community/posts/${encodeURIComponent(postId)}/likes`, {});
+
   return response.data;
 }
 
-export async function createCommunityComment(postId: string, body: string) {
+export async function createCommunityComment(
+  postId: string,
+  body: string,
+) {
   const response = await api.post<CommunityComment>(
     `/community/posts/${encodeURIComponent(postId)}/comments`,
     { body },
   );
+
   return response.data;
 }
+
+// ---------------- CAMPAIGN FUNCTIONS ----------------
 
 export async function createCampaignContribution(
   campaignId: string,
@@ -135,11 +252,11 @@ export async function createCampaignContribution(
     `/campaigns/${encodeURIComponent(campaignId)}/contributions`,
     { amount },
   );
+
   return response.data;
 }
 
-// Starts an Ozow payment. Open checkoutUrl in a browser to pay; Ozow then
-// returns the customer to returnUrl with ?paymentId=...&outcome=...
+// Starts an Ozow payment.
 export async function createOzowPayment(
   campaignId: string,
   amount: number,
@@ -149,125 +266,48 @@ export async function createOzowPayment(
     `/campaigns/${encodeURIComponent(campaignId)}/payments`,
     { amount, returnUrl },
   );
+
   return response.data;
 }
 
-// Asks the server to check a pending payment's status with Ozow.
+// Checks a pending payment's status with Ozow.
 export async function verifyPayment(paymentId: string) {
   const response = await api.post<{ id: string; status: string }>(
     `/payments/${encodeURIComponent(paymentId)}/verify`,
     {},
   );
+
   return response.data;
 }
 
-export const CONTENT_REPORT_REASONS = [
-  'Spam',
-  'Harassment or bullying',
-  'Hate speech',
-  'Sexual content',
-  'Violence or threats',
-  'False information',
-  'Something else',
-] as const;
-
-export type ContentReportReason = (typeof CONTENT_REPORT_REASONS)[number];
-
-export type ReportableContent =
-  | { contentType: 'post'; postId: string }
-  | { contentType: 'comment'; postId: string; commentId: string };
-
-// Reports a post or comment to the moderators.
+// Report a community post or comment.
 export async function reportContent(
   content: ReportableContent,
   reason: ContentReportReason,
   details?: string,
-) {
-  const response = await api.post<{ reported: true; alreadyReported: boolean }>(
-    '/moderation/reports',
-    { ...content, reason, details },
-  );
+): Promise<{ reported: boolean; alreadyReported: boolean }> {
+  const response = await api.post("/moderation/reports", {
+    ...content,
+    reason,
+    ...(details ? { details } : {}),
+  });
+
   return response.data;
 }
 
-// Blocks a user, or unblocks them if they are already blocked.
-export async function toggleBlockUser(userId: string, name: string) {
-  const response = await api.post<{ userId: string; blocked: boolean }>(
+// Block or unblock another user.
+export async function toggleBlockUser(
+  userId: string,
+  name: string,
+): Promise<{ userId: string; blocked: boolean }> {
+  const response = await api.post(
     `/moderation/blocks/${encodeURIComponent(userId)}`,
     { name },
   );
+
   return response.data;
 }
 
-// Permanently deletes the signed-in user's account and data. The user must
-// have signed in within the last few minutes; see deleteAccount in authService.
-export async function requestAccountDeletion() {
-  const response = await api.post<{ deleted: true }>('/account/delete', {});
-  return response.data;
-}
 
-// ---------------------------------------------------------------------------
-// Moderator actions. The server checks the caller is a moderator.
-
-export type AdminCampaignStatus =
-  | 'funding'
-  | 'funded'
-  | 'scheduled'
-  | 'completed'
-  | 'cancelled';
-
-export async function verifyReport(
-  reportId: string,
-  input: { goalAmount?: number; title?: string } = {},
-) {
-  const response = await api.post<{ reportId: string; campaignId: string }>(
-    `/admin/reports/${encodeURIComponent(reportId)}/verify`,
-    input,
-  );
-  return response.data;
-}
-
-export async function rejectReport(reportId: string, reason: string) {
-  const response = await api.post<{ reportId: string }>(
-    `/admin/reports/${encodeURIComponent(reportId)}/reject`,
-    { reason },
-  );
-  return response.data;
-}
-
-export async function setCampaignStatus(
-  campaignId: string,
-  input: {
-    status: AdminCampaignStatus;
-    note?: string;
-    scheduledFor?: string;
-    goalAmount?: number;
-  },
-) {
-  const response = await api.post<{ campaignId: string; status: string }>(
-    `/admin/campaigns/${encodeURIComponent(campaignId)}/status`,
-    input,
-  );
-  return response.data;
-}
-
-export async function markPaymentRefunded(paymentId: string, reference?: string) {
-  const response = await api.post<{ paymentId: string }>(
-    `/admin/payments/${encodeURIComponent(paymentId)}/refunded`,
-    { reference },
-  );
-  return response.data;
-}
-
-export async function moderateContent(
-  content: ReportableContent,
-  action: 'hide' | 'restore' | 'dismiss',
-) {
-  const response = await api.post<{ resolved: number }>(
-    '/admin/moderation/content',
-    { ...content, action },
-  );
-  return response.data;
-}
 
 export default api;

@@ -11,8 +11,8 @@ import {
   faUsers
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
-import { useRouter } from "expo-router";
-import { JSX, useEffect, useState } from "react";
+import { router } from "expo-router";
+import { JSX } from "react";
 import {
   Alert,
   Image,
@@ -31,7 +31,6 @@ import {
   resendVerificationEmail,
 } from "../services/authService";
 import { auth } from "../services/firebase";
-
 type ProfileRowProps = {
   icon: typeof faClock;
   label: string;
@@ -39,7 +38,6 @@ type ProfileRowProps = {
 };
 
 export default function Profile(): JSX.Element {
-  const router = useRouter();
   const user = auth.currentUser;
   const profileName =
     user?.displayName?.trim() || user?.email?.split("@")[0] || "User";
@@ -97,10 +95,8 @@ export default function Profile(): JSX.Element {
       .map((part) => part[0])
       .join("")
       .toUpperCase() || "U";
-
   async function handleLogout() {
     try {
-      // The root layout's auth guard returns the user to the login screen.
       await logoutUser();
     } catch (error) {
       Alert.alert(
@@ -109,7 +105,6 @@ export default function Profile(): JSX.Element {
       );
     }
   }
-
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.screen}>
@@ -434,4 +429,19 @@ const styles = StyleSheet.create({
     fontWeight: "300",
     lineHeight: 30,
   },
+
+ profileNavButton: {
+  width: 36,
+  height: 36,
+  alignItems: 'center',
+  justifyContent: 'center',
+},
+
+profileNavImage: {
+  width: 28,
+  height: 28,
+  borderRadius: 14,
+  borderWidth: 1,
+  borderColor: '#36B86B',
+},
 });

@@ -39,7 +39,6 @@ import {
   type ReportedSite,
 } from "../services/reportService";
 import { formatRelativeTime } from "../utils/formatRelativeTime";
-
 type Filter =
   | "All"
   | "Local News"
@@ -82,7 +81,6 @@ const nearbyRadiusKm = 25;
 export default function News(): JSX.Element {
   const router = useRouter();
   const listRef = useRef<ScrollView>(null);
-
   const [activeFilter, setActiveFilter] = useState<Filter>("All");
   const [search, setSearch] = useState("");
   const [articles, setArticles] = useState<NewsArticle[]>([]);
@@ -113,6 +111,7 @@ export default function News(): JSX.Element {
   const [selectedArticle, setSelectedArticle] = useState<NewsArticle | null>(
     null,
   );
+  
 
   useEffect(() => {
     const unsubscribeArticles = subscribeNewsArticles(
@@ -443,7 +442,6 @@ export default function News(): JSX.Element {
             >
               <FontAwesomeIcon icon={faComments} size={20} color="#124A2A" />
             </Pressable>
-
             <ProfileNavButton />
           </View>
         </View>
@@ -760,7 +758,6 @@ export default function News(): JSX.Element {
           >
             <FontAwesomeIcon icon={faUsers} size={20} color="#124A2A" />
           </Pressable>
-
           <ProfileNavButton />
         </View>
       </View>
@@ -1181,3 +1178,5 @@ providerAttribution: {
 },
 
 });
+
+

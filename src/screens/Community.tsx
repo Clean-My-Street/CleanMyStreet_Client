@@ -5,10 +5,12 @@ import {
   faHouse,
   faNewspaper,
   faPaperPlane,
+  faUser,
   faUsers,
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
 import { useRouter } from "expo-router";
+import { doc, onSnapshot } from "firebase/firestore";
 import { JSX, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
@@ -28,7 +30,8 @@ import {
   ContentActionsSheet,
   type ContentActionsTarget,
 } from "../components/ContentActionsSheet";
-import { ProfileNavButton } from "../components/ProfileNavButton";
+
+
 import { feedColors as colors } from "../constants/feedColors";
 import {
   createCommunityComment,
@@ -46,7 +49,7 @@ import {
   type FeedComment,
   type FeedPost,
 } from "../services/communityService";
-import { auth } from "../services/firebase";
+import { auth, db } from "../services/firebase";
 import { formatRelativeTime } from "../utils/formatRelativeTime";
 
 type Category = "Cleanup" | "Tips" | "Question";
@@ -82,13 +85,50 @@ export default function Community({
   const [postCategory, setPostCategory] = useState<Category>("Cleanup");
   const [showCategoryPicker, setShowCategoryPicker] = useState(false);
   const [openPostId, setOpenPostId] = useState<string | null>(null);
+  const user = auth.currentUser;
+  const [profilePictureUrl, setProfilePictureUrl] = useState<string | null>(null);
   const [blockedIds, setBlockedIds] = useState<Set<string>>(new Set());
-  const [actionsTarget, setActionsTarget] =
-    useState<ContentActionsTarget | null>(null);
+  
 
+const [actionsTarget, setActionsTarget] =
+  useState<ContentActionsTarget | null>(null);
+
+  // Keep the profile picture in the navigation synchronized with Firestore.
+  useEffect(() => {
+    if (!user) {
+      setProfilePictureUrl(null);
+      return;
+    }
+
+    const userRef = doc(db, "users", user.uid);
+
+    const unsubscribe = onSnapshot(
+      userRef,
+      (snapshot) => {
+        if (snapshot.exists()) {
+          const savedUrl = snapshot.data().profilePictureUrl;
+          setProfilePictureUrl(
+            typeof savedUrl === "string" && savedUrl.trim() !== ""
+              ? savedUrl
+              : null,
+          );
+        } else {
+          setProfilePictureUrl(null);
+        }
+      },
+      (error) => {
+        console.error("Error loading profile picture:", error);
+      },
+    );
+
+    return unsubscribe;
+  }, [user?.uid]);
+
+  // Subscribe to the community feed.
   useEffect(() => {
     setIsLoadingPosts(true);
     setPostsError(null);
+
     return subscribeCommunityPosts(
       (nextPosts) => {
         setPosts(nextPosts);
@@ -101,8 +141,13 @@ export default function Community({
     );
   }, [postsRetry]);
 
+  // Keep track of posts liked by the signed-in user.
   useEffect(() => {
-    if (!userId) return;
+    if (!userId) {
+      setLikedPostIds(new Set());
+      return;
+    }
+
     return subscribeLikedPostIds(userId, setLikedPostIds, (error) =>
       console.warn("Could not load liked posts.", error),
     );
@@ -475,9 +520,27 @@ export default function Community({
             accessibilityLabel="Community"
             accessibilityState={{ selected: true }}
           >
-            <FontAwesomeIcon icon={faUsers} size={20} color="#36B86B"/>
+            <FontAwesomeIcon icon={faUsers} size={20} color={colors.green} />
           </Pressable>
-          <ProfileNavButton iconColor={colors.green} />
+          <Pressable
+            onPress={() => router.push("/profile")}
+            accessibilityRole="button"
+            accessibilityLabel="View profile"
+            style={styles.profileNavButton}
+          >
+            {profilePictureUrl ? (
+              <Image
+                source={{ uri: profilePictureUrl }}
+                style={styles.profileNavImage}
+                onError={() => {
+                  console.error("Failed to load profile picture image.");
+                  setProfilePictureUrl(null);
+                }}
+              />
+            ) : (
+              <FontAwesomeIcon icon={faUser} size={20} color="#124A2A" />
+            )}
+          </Pressable>
         </View>
       </View>
       <ContentActionsSheet
@@ -883,4 +946,19 @@ const styles = StyleSheet.create({
     fontWeight: "300",
     lineHeight: 30,
   },
+  
+  profileNavButton: {
+  width: 36,
+  height: 36,
+  alignItems: 'center',
+  justifyContent: 'center',
+},
+
+profileNavImage: {
+  width: 28,
+  height: 28,
+  borderRadius: 14,
+  borderWidth: 1,
+  borderColor: '#36B86B',
+},
 });
