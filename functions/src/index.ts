@@ -20,6 +20,11 @@ import { getStorage } from "firebase-admin/storage";
 import { runWith } from "firebase-functions/v1";
 import { randomUUID } from "node:crypto";
 
+import {
+  canTransition,
+  isCampaignStatus,
+  reachesGoal,
+} from "./lifecycle";
 
 initializeApp({
   storageBucket: "cleanmystreetapp.firebasestorage.app",
@@ -71,12 +76,18 @@ function getAuthenticatedUser(request: Request): DecodedIdToken {
   return user;
 }
 
+async function isAdminUser(user: DecodedIdToken): Promise<boolean> {
+  if (user.admin === true) return true;
+  const profile = await db.collection("users").doc(user.uid).get();
+  return profile.get("Type") === "admin";
+}
+
 const requireAdmin: RequestHandler = (request, response, next) => {
   const user = getAuthenticatedUser(request);
-  void db.collection("users").doc(user.uid).get()
-    .then((profile) => {
-      if (!profile.exists || profile.get("Type") !== "admin") {
-        response.status(403).json({ error: "Administrator access is required." });
+  isAdminUser(user)
+    .then((isAdmin) => {
+      if (!isAdmin) {
+        response.status(403).json({ error: "Only moderators can do this." });
         return;
       }
       next();
@@ -839,11 +850,11 @@ app.post(
       transaction.update(campaignReference, {
         pledgedAmount,
         pledgeCount: FieldValue.increment(1),
-<<<<<<< HEAD
-        ...fundedUpdate(transaction, campaign, amount, createdAt),
-=======
-        ...(goalAmount > 0 && pledgedAmount >= goalAmount ? { status: "funded" } : {}),
->>>>>>> 27ca9f6757c0281500f7a57383d5a49a7e2f4fa3
+        ...(reachesGoal(
+          pledgedAmount,
+          0,
+          goalAmount,
+        ) ? { status: "funded" } : {}),
         updatedAt: createdAt,
       });
       const campaignTitle = campaign.get("title");
@@ -1214,31 +1225,27 @@ app.post(
 // the Firebase console; users cannot set it themselves), or whose ID token has
 // the custom claim admin: true. The in-app Admin screen uses these endpoints.
 
-async function isAdminUser(user: DecodedIdToken): Promise<boolean> {
-  if (user.admin === true) return true;
-  const profile = await db.collection("users").doc(user.uid).get();
-  return profile.get("Type") === "admin";
-}
-
-const requireAdmin: RequestHandler = (request, response, next) => {
-  const user = getAuthenticatedUser(request);
-  isAdminUser(user)
-    .then((isAdmin) => {
-      if (!isAdmin) {
-        response.status(403).json({ error: "Only moderators can do this." });
-        return;
-      }
-      next();
-    })
-    .catch(next);
-};
-
 const adminRoute = [verifyAppCheck, authenticate, requireAdmin];
 
 async function reporterIdOf(reportId: string): Promise<string | null> {
   const owner = await db.collection("reportOwners").doc(reportId).get();
   const reporterId = owner.get("reporterId");
   return typeof reporterId === "string" ? reporterId : null;
+}
+
+function requireWholeRandAmount(value: unknown, maximum: number): number {
+  if (
+    typeof value !== "number" ||
+    !Number.isSafeInteger(value) ||
+    value <= 0 ||
+    value > maximum
+  ) {
+    throw new HttpError(
+      400,
+      `amount must be a whole number of ZAR from 1 to ${maximum}.`,
+    );
+  }
+  return value;
 }
 
 function optionalGoal(value: unknown): number {

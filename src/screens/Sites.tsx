@@ -36,6 +36,7 @@ import {
   Report,
 } from "../services/api";
 import { auth, db } from "../services/firebase";
+import { matchesSearch } from "../utils/search";
 
 type ViewMode = "Map" | "List";
 type Status = "Reported" | "Funding" | "Scheduled" | "Cleaned";
@@ -66,6 +67,7 @@ export default function Sites(): JSX.Element {
 
   const [viewMode, setViewMode] = useState<ViewMode>("Map");
   const [activeFilter, setActiveFilter] = useState<Status | "All">("All");
+  const [search, setSearch] = useState("");
   const [reports, setReports] = useState<Report[]>([]);
   const [selectedReport, setSelectedReport] = useState<Report | null>(null);
   const [profilePictureUrl, setProfilePictureUrl] = useState<string | null>(
@@ -148,12 +150,21 @@ export default function Sites(): JSX.Element {
   };
 
   // Filter reports according to their status.
-  const filteredReports =
+  const filteredByStatus =
     activeFilter === "All"
       ? reports
       : reports.filter(
           (report) => getDisplayStatus(report.status) === activeFilter,
         );
+
+  const filteredReports = filteredByStatus.filter((report) =>
+    matchesSearch(
+      search,
+      report.wasteType,
+      report.description,
+      getDisplayStatus(report.status),
+    ),
+  );
 
   // Keep the selected report only if it is still visible.
   const visibleSelectedReport =
