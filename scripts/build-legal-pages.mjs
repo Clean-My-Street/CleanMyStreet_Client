@@ -1,11 +1,12 @@
-// Builds public/privacy.html and public/terms.html from the same text the app
-// shows (src/constants/legal.ts), for the App Store and Google Play listings.
+// Builds Firebase Hosting pages from the same text the app shows
+// (src/constants/legal.ts), for the App Store and Google Play listings.
 //
 //   node scripts/build-legal-pages.mjs        # refuses while placeholders remain
 //   node scripts/build-legal-pages.mjs --draft
 //   firebase deploy --only hosting
 //
-// Needs Node 22.18+ (it loads the TypeScript file directly).
+// Needs Node 22.18+ (it loads the TypeScript file directly). CI invokes it
+// with Node's built-in TypeScript stripping enabled.
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -81,7 +82,7 @@ ${sections}`,
   );
 }
 
-const outDir = join(root, "public");
+const outDir = join(root, "firebase-public");
 await mkdir(outDir, { recursive: true });
 await writeFile(join(outDir, "privacy.html"), documentPage(LEGAL_DOCUMENTS.privacy));
 await writeFile(join(outDir, "terms.html"), documentPage(LEGAL_DOCUMENTS.terms));

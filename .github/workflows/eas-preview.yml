@@ -1,0 +1,33 @@
+name: EAS Preview Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eas-preview-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android-preview:
+    name: Android preview build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Verify EAS authentication
+        if: ${{ !secrets.EXPO_TOKEN }}
+        run: |
+          echo "EXPO_TOKEN is required. Add it as a GitHub Actions repository secret before running this workflow." >&2
+          exit 1
+      - name: Create Android preview build
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: npx eas-cli@latest build --platform android --profile preview --non-interactive --no-wait

@@ -131,7 +131,7 @@ a collection-group index on `comments.authorId`.
 The text lives in `src/constants/legal.ts` and is shown at `/legal?doc=privacy`
 and `/legal?doc=terms`, which work signed in or out. Fill in the operator name
 and contact email there before release. `npm run legal:build` then writes the
-same text to `public/privacy.html` and `public/terms.html` (it refuses while
+same text to `firebase-public/privacy.html` and `firebase-public/terms.html` (it refuses while
 the placeholders remain), and `firebase deploy --only hosting` publishes them
 at `https://cleanmystreetapp.web.app/privacy` and `/terms` for the store
 listings. When the text changes materially, bump `LEGAL_VERSION`: signed-in

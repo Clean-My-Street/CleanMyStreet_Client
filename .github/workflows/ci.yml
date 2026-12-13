@@ -8,10 +8,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   app:
-    name: App (typecheck and tests)
+    name: App (Expo doctor, typecheck, tests)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -19,8 +24,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      # Generates the typed-route declarations (.expo/types) that tsc needs.
-      - run: CI=1 timeout 90 npx expo start --offline --port 8099 || true
+      - run: npx expo-doctor
       - run: npm run typecheck
       - run: npm test
       # Fails if the legal text no longer builds into the public pages.
@@ -29,6 +33,7 @@ jobs:
   functions:
     name: Cloud Functions (build and tests)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: functions
@@ -36,7 +41,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 22
           cache: npm
           cache-dependency-path: functions/package-lock.json
       - run: npm ci

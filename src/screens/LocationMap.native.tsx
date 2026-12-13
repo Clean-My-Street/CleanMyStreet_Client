@@ -53,7 +53,7 @@ const LocationMap = forwardRef<LocationMapHandle, LocationMapProps>(
     ) {
       return (
         <View style={styles.fallback}>
-          <Text style={styles.title}>Map is unavailable without an API key</Text>
+          <Text style={styles.title}>Google Maps is unavailable without an Android API key</Text>
           <Text style={styles.coordinates}>
             {coordinates
               ? `${coordinates.latitude.toFixed(6)}, ${coordinates.longitude.toFixed(6)}`
@@ -63,11 +63,20 @@ const LocationMap = forwardRef<LocationMapHandle, LocationMapProps>(
       );
     }
 
+    const initialRegion = coordinates
+      ? {
+          latitude: coordinates.latitude,
+          longitude: coordinates.longitude,
+          latitudeDelta: 0.01,
+          longitudeDelta: 0.01,
+        }
+      : DEFAULT_MAP_REGION;
+
     return (
       <MapView
         ref={mapRef}
         style={StyleSheet.absoluteFill}
-        initialRegion={DEFAULT_MAP_REGION}
+        initialRegion={initialRegion}
         onPress={selectMapLocation}
         showsUserLocation={hasLocationPermission}
         showsMyLocationButton={false}

@@ -160,7 +160,9 @@ export default function LocationScreen(): JSX.Element {
         );
       }
     } catch (error) {
-      setCoordinates(null);
+      if (!hasManuallySelectedLocation.current) {
+        setCoordinates(null);
+      }
       setLocationError(
         error instanceof Error
           ? error.message

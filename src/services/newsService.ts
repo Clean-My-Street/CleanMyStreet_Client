@@ -162,12 +162,6 @@ export function subscribeNewsArticles(
 
     (snapshot) => {
       const version = ++snapshotVersion;
-      if (__DEV__) {
-        console.info("[news] Published Firestore documents received", {
-          count: snapshot.size,
-          ids: snapshot.docs.map((article) => article.id),
-        });
-      }
 
       void Promise.all(
         snapshot.docs.map(async (article) => {
@@ -232,14 +226,6 @@ export function subscribeNewsArticles(
               (first, second) =>
                 second.publishedAt.getTime() - first.publishedAt.getTime(),
             );
-
-          if (__DEV__) {
-            console.info("[news] Normalized articles delivered to screens", {
-              count: articles.length,
-              articles,
-              skippedDocuments: snapshot.size - articles.length,
-            });
-          }
 
           onArticles(articles);
         })

@@ -19,7 +19,8 @@ api.interceptors.request.use(async (config) => {
     throw new Error('You must be signed in to submit this request.');
   }
 
-  config.headers.set('Authorization', `Bearer ${await user.getIdToken()}`);
+  const idToken = await user.getIdToken();
+  config.headers.set('Authorization', `Bearer ${idToken}`);
 
   return config;
 });
@@ -308,6 +309,65 @@ export async function toggleBlockUser(
   return response.data;
 }
 
+// ---------------- ADMIN FUNCTIONS ----------------
 
+export type AdminCampaignStatus =
+  | "funding"
+  | "funded"
+  | "scheduled"
+  | "completed"
+  | "cancelled";
+
+export async function verifyReport(
+  reportId: string,
+  input: { goalAmount?: number; title?: string } = {},
+): Promise<{ reportId: string; campaignId: string; status: string }> {
+  const response = await api.post(`/admin/reports/${encodeURIComponent(reportId)}/verify`, input);
+  return response.data;
+}
+
+export async function rejectReport(
+  reportId: string,
+  reason: string,
+): Promise<{ reportId: string; status: string }> {
+  const response = await api.post(`/admin/reports/${encodeURIComponent(reportId)}/reject`, { reason });
+  return response.data;
+}
+
+export async function setCampaignStatus(
+  campaignId: string,
+  input: {
+    status: AdminCampaignStatus;
+    note?: string;
+    scheduledFor?: string;
+  },
+): Promise<{ campaignId: string; status: string }> {
+  const response = await api.post(
+    `/admin/campaigns/${encodeURIComponent(campaignId)}/status`,
+    input,
+  );
+  return response.data;
+}
+
+export async function markPaymentRefunded(
+  paymentId: string,
+  reference?: string,
+): Promise<{ paymentId: string; refundStatus: string }> {
+  const response = await api.post(
+    `/admin/payments/${encodeURIComponent(paymentId)}/refunded`,
+    reference ? { reference } : {},
+  );
+  return response.data;
+}
+
+export async function moderateContent(
+  content:
+    | { contentType: "post"; postId: string }
+    | { contentType: "comment"; postId: string; commentId: string },
+  action: "hide" | "restore" | "dismiss",
+): Promise<{ key: string; action: string }> {
+  const response = await api.post("/admin/moderation/content", { ...content, action });
+  return response.data;
+}
 
 export default api;

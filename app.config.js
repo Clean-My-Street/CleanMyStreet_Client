@@ -23,6 +23,7 @@ module.exports = ({ config }) => ({
   extra: {
     ...(config.extra ?? {}),
     googlePlacesApiKey: googlePlacesApiKey ?? null,
+    googleMapsApiKey: googleMapsApiKey ?? null,
     googleMapsApiKeyConfigured: Boolean(googleMapsApiKey),
   },
   plugins: [
