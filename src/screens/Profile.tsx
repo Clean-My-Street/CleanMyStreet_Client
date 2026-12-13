@@ -12,7 +12,7 @@ import {
 } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-native-fontawesome";
 import { router } from "expo-router";
-import { JSX } from "react";
+import { JSX, useEffect, useState } from "react";
 import {
   Alert,
   Image,
