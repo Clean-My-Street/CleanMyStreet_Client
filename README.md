@@ -247,8 +247,11 @@ The report-location map is interactive on iOS and Android: it centers on the
 device location, and users can tap the map or drag the marker to fine-tune the
 dumping-site position. For Android development/production builds, set
 `GOOGLE_MAPS_API_KEY` to a key with Maps SDK for Android enabled before running
-Expo prebuild or creating a native build, then rebuild the app. The web version
-uses the location fallback because `react-native-maps` does not support web.
+`npx expo prebuild --platform android` and creating a native build, then rebuild
+and reinstall the app. This prebuild step is needed when the local `android/`
+directory already exists so the key is written to the Android manifest. The web
+version uses Leaflet and OpenStreetMap tiles because `react-native-maps` does
+not support web.
 
 The authenticated API helpers are exported from `src/services/api.ts`. The
 report workflow, including photo upload and submission, is coordinated by

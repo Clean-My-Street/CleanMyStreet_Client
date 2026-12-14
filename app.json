@@ -10,7 +10,7 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "icon": "./assets/images/cleanmystreet.png",
-      "bundleIdentifier": "com.cleanmystreet.app",
+      "bundleIdentifier": "com.cleanmystreet",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
       }
@@ -27,7 +27,7 @@
         "RECORD_AUDIO"
       ],
       "predictiveBackGestureEnabled": false,
-      "package": "com.cleanmystreet.app"
+      "package": "com.cleanmystreet"
     },
     "web": {
       "output": "single",
@@ -73,8 +73,8 @@
         "expo-image-picker",
         {
           "photosPermission": "Allow CleanMyStreet to use a photo from your library as your profile picture.",
-          "cameraPermission": false,
-          "microphonePermission": false
+          "cameraPermission": "Allow CleanMyStreet to take a photo of a reported dumping site.",
+          "microphonePermission": "Allow CleanMyStreet to record audio with videos."
         }
       ]
     ],
