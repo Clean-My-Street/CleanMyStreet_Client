@@ -54,3 +54,4 @@ functions/.env
 # Generated legal pages for Firebase Hosting (npm run legal:build)
 /firebase-public/
 /public/
+credentials.json
