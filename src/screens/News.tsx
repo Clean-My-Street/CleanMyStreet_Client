@@ -58,6 +58,14 @@ type NewsFeedItem =
     article: NewsArticle;
   }
   | {
+    kind: "facility";
+    id: string;
+    title: string;
+    story: string;
+    category: string;
+    facility: NearbyWasteFacility;
+  }
+  | {
     kind: "site";
     id: string;
     title: string;
@@ -68,6 +76,7 @@ type NewsFeedItem =
     site: ReportedSite;
     distanceKm: number | null;
   };
+type DatedNewsFeedItem = Exclude<NewsFeedItem, { kind: "facility" }>;
 
 const filters: Filter[] = [
   "All",
@@ -77,6 +86,27 @@ const filters: Filter[] = [
   ...NEWS_CATEGORIES,
 ];
 const nearbyRadiusKm = 25;
+const initialFacilityCount = 10;
+
+function interleaveFacilities(
+  feedItems: NewsFeedItem[],
+  facilityItems: NewsFeedItem[],
+): NewsFeedItem[] {
+  if (!feedItems.length) return facilityItems;
+
+  const mixedItems: NewsFeedItem[] = [];
+  feedItems.forEach((item, index) => {
+    mixedItems.push(item);
+    const firstFacility = Math.floor(
+      (index * facilityItems.length) / feedItems.length,
+    );
+    const nextFacility = Math.floor(
+      ((index + 1) * facilityItems.length) / feedItems.length,
+    );
+    mixedItems.push(...facilityItems.slice(firstFacility, nextFacility));
+  });
+  return mixedItems;
+}
 
 export default function News(): JSX.Element {
   const router = useRouter();
@@ -239,7 +269,7 @@ export default function News(): JSX.Element {
     void getUserLocation();
   };
 
-  const siteItems: NewsFeedItem[] = sites
+  const siteItems: DatedNewsFeedItem[] = sites
     .map((site) => {
       const distanceKm = userLocation
         ? calculateDistanceKm(
@@ -272,7 +302,7 @@ export default function News(): JSX.Element {
       return second.publishedAt.getTime() - first.publishedAt.getTime();
     });
 
-  const newsItems: NewsFeedItem[] = articles.map((article) => ({
+  const newsItems: DatedNewsFeedItem[] = articles.map((article) => ({
     kind: "news",
     id: article.id,
     title: article.title,
@@ -283,19 +313,31 @@ export default function News(): JSX.Element {
     article,
   }));
 
-  const allItems = [...newsItems, ...siteItems].sort(
+  const facilityItems: NewsFeedItem[] = nearbyFacilities.map((facility) => ({
+    kind: "facility",
+    id: facility.id,
+    title: facility.name,
+    story: facility.address ?? facility.category,
+    category: facility.category,
+    facility,
+  }));
+  const allFeedItems: DatedNewsFeedItem[] = [...newsItems, ...siteItems].sort(
     (first, second) =>
       second.publishedAt.getTime() - first.publishedAt.getTime(),
   );
+  const mixedAllItems = interleaveFacilities(
+    allFeedItems,
+    facilityItems.slice(0, initialFacilityCount),
+  );
   const filteredByCategory =
     activeFilter === "All"
-      ? allItems
+      ? mixedAllItems
       : activeFilter === "Local News"
         ? newsItems
         : activeFilter === "Nearby Dumping Sites"
           ? siteItems
           : activeFilter === "Nearby Facilities"
-            ? []
+            ? facilityItems
             : activeFilter === "Sites"
               ? [
                 ...newsItems.filter((item) => item.category === "Sites"),
@@ -305,8 +347,6 @@ export default function News(): JSX.Element {
   const filteredItems = filteredByCategory.filter((item) =>
     matchesSearch(search, item.title, item.story, item.category),
   );
-  const showNearbyFacilities =
-    activeFilter === "All" || activeFilter === "Nearby Facilities";
 
   const showAllNews = () => {
     setActiveFilter("All");
@@ -531,7 +571,7 @@ export default function News(): JSX.Element {
               </View>
             )}
 
-          {showNearbyFacilities && (
+          {(activeFilter === "All" || activeFilter === "Nearby Facilities") && (
             <View style={styles.facilitiesSection}>
               <Text style={styles.facilitiesHeading}>
                 Nearby waste facilities
@@ -564,47 +604,6 @@ export default function News(): JSX.Element {
                       : "Allow location access to find nearby waste facilities."}
                   </Text>
                 )}
-              {nearbyFacilities.map((facility) => (
-                <Pressable
-                  key={facility.id}
-                  style={styles.facilityCard}
-                  onPress={() => void openFacilityMap(facility)}
-                  accessibilityRole="link"
-                  accessibilityLabel={`Open ${facility.name} in maps`}
-                >
-                  <View style={styles.facilityCardHeader}>
-                    <Text style={styles.facilityName} numberOfLines={2}>
-                      {facility.name}
-                    </Text>
-                    <Text style={styles.facilityDistance}>
-                      {facility.distanceKm.toFixed(1)} km
-                    </Text>
-                  </View>
-                  <View style={styles.facilityCategoryBadge}>
-                    <Text style={styles.facilityCategory}>
-                      {facility.category}
-                    </Text>
-                  </View>
-                  {facility.address && (
-                    <Text style={styles.facilityDetail}>
-                      {facility.address}
-                    </Text>
-                  )}
-                  {facility.phoneNumber && (
-                    <Text style={styles.facilityDetail}>
-                      {facility.phoneNumber}
-                    </Text>
-                  )}
-                  {facility.rating !== null && (
-                    <Text style={styles.facilityDetail}>
-                      Rating: {facility.rating.toFixed(1)} / 5
-                    </Text>
-                  )}
-                  <Text style={styles.facilitySource}>
-                    Source: {facility.source} · Open in maps
-                  </Text>
-                </Pressable>
-              ))}
               {nearbyFacilitiesError && (
                 <Pressable
                   onPress={retryNearbyFacilities}
@@ -619,7 +618,47 @@ export default function News(): JSX.Element {
           {/* News and reported-site cards */}
           <View style={styles.newsList}>
             {filteredItems.map((item) =>
-              item.kind === "news" ? (
+              item.kind === "facility" ? (
+                <Pressable
+                  key={`facility-${item.id}`}
+                  style={styles.facilityCard}
+                  onPress={() => void openFacilityMap(item.facility)}
+                  accessibilityRole="link"
+                  accessibilityLabel={`Open ${item.facility.name} in maps`}
+                >
+                  <View style={styles.facilityCardHeader}>
+                    <Text style={styles.facilityName} numberOfLines={2}>
+                      {item.facility.name}
+                    </Text>
+                    <Text style={styles.facilityDistance}>
+                      {item.facility.distanceKm.toFixed(1)} km
+                    </Text>
+                  </View>
+                  <View style={styles.facilityCategoryBadge}>
+                    <Text style={styles.facilityCategory}>
+                      {item.facility.category}
+                    </Text>
+                  </View>
+                  {item.facility.address && (
+                    <Text style={styles.facilityDetail}>
+                      {item.facility.address}
+                    </Text>
+                  )}
+                  {item.facility.phoneNumber && (
+                    <Text style={styles.facilityDetail}>
+                      {item.facility.phoneNumber}
+                    </Text>
+                  )}
+                  {item.facility.rating !== null && (
+                    <Text style={styles.facilityDetail}>
+                      Rating: {item.facility.rating.toFixed(1)} / 5
+                    </Text>
+                  )}
+                  <Text style={styles.facilitySource}>
+                    Source: {item.facility.source} · Open in maps
+                  </Text>
+                </Pressable>
+              ) : item.kind === "news" ? (
                 <Pressable
                   key={`news-${item.id}`}
                   style={styles.newsCard}
@@ -1178,5 +1217,3 @@ providerAttribution: {
 },
 
 });
-
-
